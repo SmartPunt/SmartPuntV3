@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   validatePuntingFormMeeting,
   importPuntingFormMeeting,
+  validatePuntingFormRunnerRepair,
 } from "./import-actions";
 
 type Row = Record<string, unknown>;
@@ -48,8 +49,97 @@ const [importError, setImportError] = useState("");
 const [missingRaces, setMissingRaces] = useState(0);
 const [proposedRunners, setProposedRunners] = useState(0);
 
+const [repairValidating, setRepairValidating] =
+  useState(false);
+
+const [repairResult, setRepairResult] =
+  useState("");
+
+const [repairError, setRepairError] =
+  useState("");
+
+const repairMeetingName = String(
+  preview?.meeting.meeting_name ?? ""
+).trim().toLowerCase();
+
+const repairExpectedCounts: Record<string, number> = {
+  bendigo: 16,
+  narromine: 28,
+  taree: 3,
+};
+
+const expectedRepairCount =
+  repairExpectedCounts[repairMeetingName] ?? 0;
+
+const repairEligible =
+  preview?.meeting.meeting_date === "2026-12-01" &&
+  expectedRepairCount > 0;
+
+async function handleValidateRunnerRepair() {
+  if (
+    !selected ||
+    !repairEligible ||
+    repairValidating ||
+    validating ||
+    importing
+  ) {
+    return;
+  }
+
+  setRepairValidating(true);
+  setRepairResult("");
+  setRepairError("");
+
+  try {
+    const response =
+      await validatePuntingFormRunnerRepair(selected);
+
+    if (!response.success) {
+      setRepairError(
+        response.error || "Runner repair validation failed"
+      );
+      return;
+    }
+
+    const result = response.result;
+
+    if (
+      result?.mode !== "REPAIR_VALIDATION_ONLY" ||
+      Number(result?.new_runners) !== 0 ||
+      Number(result?.missing_runners_identified) !==
+        expectedRepairCount
+    ) {
+      setRepairError(
+        "Repair validation totals do not match the approved repair scope."
+      );
+
+      setRepairResult(
+        JSON.stringify(result, null, 2)
+      );
+
+      return;
+    }
+
+    setRepairResult(
+      JSON.stringify(result, null, 2)
+    );
+  } catch {
+    setRepairError(
+      "Unable to validate runner repair"
+    );
+  } finally {
+    setRepairValidating(false);
+  }
+}
+
 async function handleImportMeeting() {
-  if (!selected || importing || validating || missingRaces <= 0) {
+  if (
+    !selected ||
+    importing ||
+    validating ||
+    repairValidating ||
+    missingRaces <= 0
+  ) {
     return;
   }
 
@@ -97,7 +187,12 @@ async function handleImportMeeting() {
 }
 
 async function handleValidateMeeting() {
-if (!selected || validating || importing) return;
+if (
+  !selected ||
+  validating ||
+  importing ||
+  repairValidating
+) return;
 
 setMissingRaces(0);
 setProposedRunners(0);
@@ -141,6 +236,73 @@ if (response.success) {
     <form method="get" className="rounded-xl border border-white/15 p-4 space-y-3"><label className="block">Select V2 meeting (today + four days)<select name="meeting" defaultValue={selected} className="mt-2 block w-full rounded bg-zinc-800 p-3"><option value="">Choose meeting</option>{options.map(o=><option key={o.id} value={o.id}>{o.label}</option>)}</select></label><button className="rounded bg-amber-300 px-4 py-2 font-semibold text-black">Load preview</button>{!options.length && <p>No available meetings.</p>}</form>
     {serverError && <p role="alert" className="text-red-300">{serverError}</p>}
 
+    {selected && repairEligible && (
+      <section className="rounded-xl border border-amber-300/40 p-4 space-y-3">
+        <h2 className="text-lg font-semibold text-amber-200">
+          Existing Race Runner Repair
+        </h2>
+
+        <p className="text-sm text-zinc-300">
+          Restricted repair for Tuesday 1 December 2026.
+          Existing races, runners and horse profiles will
+          be preserved.
+        </p>
+
+        <p className="font-semibold text-amber-200">
+          {text(preview?.meeting.meeting_name)}
+          {" · "}
+          {expectedRepairCount} expected missing runners
+        </p>
+
+        <button
+          type="button"
+          disabled={
+            repairValidating ||
+            validating ||
+            importing
+          }
+          onClick={handleValidateRunnerRepair}
+          className="rounded bg-amber-300 px-4 py-2 font-semibold text-black disabled:opacity-50"
+        >
+          {repairValidating
+            ? "Validating runner repair..."
+            : "Validate missing runners"}
+        </button>
+
+        {repairError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-red-300"
+          >
+            {repairError}
+          </div>
+        )}
+
+        {repairResult && (
+          <div className="rounded-lg border border-white/20 p-3">
+            <p className={
+              repairError
+                ? "font-semibold text-amber-300"
+                : "font-semibold text-emerald-300"
+            }>
+              {repairError
+                ? "Repair validation requires review"
+                : "Runner repair validation successful"}
+            </p>
+
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">
+              {repairResult}
+            </pre>
+          </div>
+        )}
+
+        <p className="text-xs text-zinc-400">
+          Validation only. Permanent runner repair
+          is not yet enabled.
+        </p>
+      </section>
+    )}
+
 {selected && initialPreview != null && (
   <section className="rounded-xl border border-amber-300/30 p-4 space-y-3">
     <h2 className="text-lg font-semibold text-amber-200">
@@ -154,7 +316,7 @@ if (response.success) {
 
     <button
       type="button"
-      disabled={validating || importing}
+disabled={validating || importing || repairValidating}
       onClick={handleValidateMeeting}
       className="rounded bg-amber-300 px-4 py-2 font-semibold text-black disabled:opacity-50"
     >
@@ -191,7 +353,7 @@ if (response.success) {
 
     <button
       type="button"
-      disabled={importing || validating}
+disabled={importing || validating || repairValidating}
       onClick={handleImportMeeting}
       className="rounded bg-amber-300 px-4 py-2 font-semibold text-black disabled:opacity-50"
     >
