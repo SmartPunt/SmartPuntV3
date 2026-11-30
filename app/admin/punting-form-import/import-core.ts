@@ -184,7 +184,7 @@ export async function processPuntingFormMeeting(
     const deferrableEvidenceBlockers = new Set([
       "No conditions snapshot available",
       "No scratchings snapshot available",
-      "No unique meeting condition in latest snapshot",
+      "Meeting condition not yet available",
       "Unknown track rating",
     ]);
 
