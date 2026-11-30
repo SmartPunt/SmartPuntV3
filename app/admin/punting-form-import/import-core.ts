@@ -10,9 +10,15 @@ export async function processPuntingFormMeeting(
   validateOnly: boolean,
   actorId: string,
   automated = false,
-  scheduled = false
+  scheduled = false,
+  repair = false
 ) {
   try {
+    if (repair && (!validateOnly || automated || scheduled)) {
+      throw new Error(
+        "Only manual runner repair validation is currently authorised"
+      );
+    }
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         actorId
@@ -224,7 +230,7 @@ export async function processPuntingFormMeeting(
 
 const now = Date.now();
 
-if (!validateOnly) {
+if (!validateOnly || repair) {
   const maxEvidenceAgeMs = 24 * 60 * 60 * 1000;
 
   for (const timestamp of [
@@ -346,6 +352,83 @@ const meetingPayload = {
       };
     });
 
+const approvedRepairRaces = new Set([
+  "1379825",
+  "1379826",
+  "1379827",
+  "1379828",
+  "1379829",
+  "1379830",
+  "1379831",
+  "1379832",
+  "1379833",
+  "1379834",
+  "1379837",
+  "1379838",
+  "1379839",
+  "1379765",
+]);
+
+const repairRacePayload = repair
+  ? racePayload.filter((race) =>
+      approvedRepairRaces.has(String(race.pf_race_id))
+    )
+  : racePayload;
+
+if (repair) {
+  const repairMeetingName = String(
+    preview.meeting.meeting_name
+  ).trim().toLowerCase();
+
+  const expectedRaceCounts: Record<string, number> = {
+    bendigo: 7,
+    narromine: 6,
+    taree: 1,
+  };
+
+  const expectedRaceCount =
+    expectedRaceCounts[repairMeetingName];
+
+  if (
+    preview.meeting.meeting_date !== "2026-12-01" ||
+    !expectedRaceCount ||
+    repairRacePayload.length !== expectedRaceCount
+  ) {
+    throw new Error(
+      "Meeting or race count outside approved repair scope"
+    );
+  }
+
+  const selectedRaceIds = new Set(
+    repairRacePayload.map((race) =>
+      String(race.pf_race_id)
+    )
+  );
+
+  const affectedRaces = preview.races.filter((race) =>
+    selectedRaceIds.has(
+      String(race.race.provider_race_id)
+    )
+  );
+
+  if (
+    affectedRaces.some((race) => {
+      const start = Date.parse(
+        race.race.start_time_utc
+      );
+
+      return (
+        !Number.isFinite(start) ||
+        start <= Date.now()
+      );
+    })
+  ) {
+    throw new Error(
+      "Repair refused: an affected race has already started or has an invalid start time"
+    );
+  }
+}
+
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
@@ -368,8 +451,9 @@ const supabase = createClient(url, serviceKey, {
   },
 });
 
-const importFunction =
-  scheduled && !validateOnly
+const importFunction = repair
+  ? "smartpunt_repair_mapped_runners"
+  : scheduled && !validateOnly
     ? "smartpunt_import_new_mapped_meeting"
     : "smartpunt_import_mapped_meeting";
 
@@ -377,7 +461,7 @@ const { data, error } = await supabase.rpc(
   importFunction,
   {
     p_meeting: meetingPayload,
-    p_races: racePayload,
+    p_races: repairRacePayload,
     p_validate_only: validateOnly,
   }
 );
