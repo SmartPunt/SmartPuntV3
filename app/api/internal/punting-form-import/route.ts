@@ -100,9 +100,46 @@ export async function POST(request: Request) {
       const automaticRequest =
         body.automatic === true;
 
+      const controlledMeetingId = (
+        process.env.SMARTPUNT_V1_CONTROLLED_MEETING_ID ?? ""
+      ).trim();
+
+      if (
+        automaticRequest &&
+        controlledMeetingId &&
+        !/^[1-9]\d{0,17}$/.test(controlledMeetingId)
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Invalid server-side controlled meeting configuration",
+          },
+          { status: 503 }
+        );
+      }
+
+      if (
+        automaticRequest &&
+        automaticImportEnabled &&
+        controlledMeetingId
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Conflicting automatic import modes",
+          },
+          { status: 503 }
+        );
+      }
+
+      const automaticImportAuthorised =
+        controlledMeetingId
+          ? body.meetingId === controlledMeetingId
+          : automaticImportEnabled;
+
       if (
         automaticRequest
-          ? !automaticImportEnabled
+          ? !automaticImportAuthorised
           : !allowedMeetingIds.has(body.meetingId)
       ) {
         return NextResponse.json(
