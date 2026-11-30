@@ -14,9 +14,9 @@ export async function processPuntingFormMeeting(
   repair = false
 ) {
   try {
-    if (repair && (!validateOnly || automated || scheduled)) {
+    if (repair && (automated || scheduled)) {
       throw new Error(
-        "Only manual runner repair validation is currently authorised"
+        "Only manual runner repair is authorised"
       );
     }
     if (
