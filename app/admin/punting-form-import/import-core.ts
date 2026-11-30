@@ -254,6 +254,7 @@ const meetingPayload = {
   actor_id: actorId,
 };
 
+    const racePayload = preview.races.map((race) => {
       // Every entered horse is a V1 runner.
       // Emergency status does not determine inclusion.
       const allRunners = [
