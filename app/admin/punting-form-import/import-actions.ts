@@ -11,7 +11,8 @@ import {
 
 async function runAuthorisedImport(
   meetingId: string,
-  validateOnly: boolean
+  validateOnly: boolean,
+  repair = false
 ) {
   try {
     const profile = await getCurrentProfile();
@@ -23,10 +24,20 @@ async function runAuthorisedImport(
       };
     }
 
+    if (repair && !validateOnly) {
+      return {
+        success: false,
+        error: "Permanent runner repair is not yet authorised",
+      };
+    }
+
     return await processPuntingFormMeeting(
       meetingId,
       validateOnly,
-      profile.id
+      profile.id,
+      false,
+      false,
+      repair
     );
   } catch (error) {
     console.error(
@@ -51,4 +62,14 @@ export async function importPuntingFormMeeting(
   meetingId: string
 ) {
   return runAuthorisedImport(meetingId, false);
+}
+
+export async function validatePuntingFormRunnerRepair(
+  meetingId: string
+) {
+  return runAuthorisedImport(
+    meetingId,
+    true,
+    true
+  );
 }
