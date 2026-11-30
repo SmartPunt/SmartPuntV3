@@ -254,20 +254,37 @@ const meetingPayload = {
   actor_id: actorId,
 };
 
-    const racePayload = preview.races.map((race) => {
-      const ordinaryIds = new Map(
-        race.provenance.map((entry) => [
+      // Every entered horse is a V1 runner.
+      // Emergency status does not determine inclusion.
+      const allRunners = [
+        ...race.runners_json_preview,
+        ...race.emergency_runners_preview,
+      ].sort(
+        (a, b) =>
+          Number(a.runner_number) -
+          Number(b.runner_number)
+      );
+
+      const allProvenance = [
+        ...race.provenance,
+        ...race.emergency_provenance,
+      ];
+
+      const allRunnerIds = new Map(
+        allProvenance.map((entry) => [
           Number(entry.runner_number),
           String(entry.provider_runner_id),
         ])
       );
 
-      const emergencyIds = new Map(
-        race.emergency_provenance.map((entry) => [
-          Number(entry.runner_number),
-          String(entry.provider_runner_id),
-        ])
-      );
+      if (
+        allRunners.length !== allProvenance.length ||
+        allRunnerIds.size !== allRunners.length
+      ) {
+        throw new Error(
+          `Complete runner identity reconciliation failed for race ${race.race.race_number}`
+        );
+      }
 
       const getProviderId = (
         identities: Map<number, string>,
@@ -292,9 +309,9 @@ const meetingPayload = {
         name: race.race.race_name,
         distance: race.race.distance_m,
 
-        entries: race.runners_json_preview.map((runner) => ({
+        entries: allRunners.map((runner) => ({
           pf_runner_id: getProviderId(
-            ordinaryIds,
+            allRunnerIds,
             runner.runner_number
           ),
           name: runner.horse_name,
@@ -322,20 +339,9 @@ const meetingPayload = {
           emergency: false,
         })),
 
-        emergencies: race.emergency_runners_preview.map(
-          (runner) => ({
-            pf_runner_id: getProviderId(
-              emergencyIds,
-              runner.runner_number
-            ),
-            name: runner.horse_name,
-            number: runner.runner_number,
-            scratched:
-              runner.scratching_status_preview ===
-              "SCRATCHED (snapshot)",
-            emergency: true,
-          })
-        ),
+        // Legacy payload field retained for compatibility.
+        // All entered horses are now included above.
+        emergencies: [],
       };
     });
 
