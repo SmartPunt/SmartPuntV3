@@ -15,7 +15,8 @@ export function attachEvidence(p: ReturnType<typeof translateMeeting>, scratch?:
  try {
  const c=payload(condition,'conditions');
  if(c){conditionTime=c.collected; const matches=c.entries.filter(x=>String(x.meetingId)===mid);
- if(matches.length!==1) throw new Error('No unique meeting condition in latest snapshot');
+ if(matches.length===0) throw new Error('Meeting condition not yet available');
+ if(matches.length>1) throw new Error('Duplicate meeting conditions in latest snapshot');
  const x=matches[0]; if(String(x.meetingDate).slice(0,10)!==date||x.track!==track) throw new Error('Condition identity mismatch');
  if(x.abandonded!==false) throw new Error('Meeting abandoned or abandonment status unknown');
  const kind=String(x.trackCondition), num=String(x.trackConditionNumber);
