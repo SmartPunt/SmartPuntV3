@@ -24,13 +24,6 @@ async function runAuthorisedImport(
       };
     }
 
-    if (repair && !validateOnly) {
-      return {
-        success: false,
-        error: "Permanent runner repair is not yet authorised",
-      };
-    }
-
     return await processPuntingFormMeeting(
       meetingId,
       validateOnly,
@@ -70,6 +63,24 @@ export async function validatePuntingFormRunnerRepair(
   return runAuthorisedImport(
     meetingId,
     true,
+    true
+  );
+}
+
+export async function repairPuntingFormRunners(
+  meetingId: string,
+  confirmation: string
+) {
+  if (confirmation !== "RESTORE_MISSING_RUNNERS") {
+    return {
+      success: false,
+      error: "Explicit repair confirmation required",
+    };
+  }
+
+  return runAuthorisedImport(
+    meetingId,
+    false,
     true
   );
 }
