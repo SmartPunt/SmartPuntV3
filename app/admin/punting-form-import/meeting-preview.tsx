@@ -5,6 +5,7 @@ import {
   validatePuntingFormMeeting,
   importPuntingFormMeeting,
   validatePuntingFormRunnerRepair,
+  repairPuntingFormRunners,
 } from "./import-actions";
 
 type Row = Record<string, unknown>;
@@ -74,6 +75,89 @@ const expectedRepairCount =
 const repairEligible =
   preview?.meeting.meeting_date === "2026-12-01" &&
   expectedRepairCount > 0;
+
+async function handlePermanentRunnerRepair() {
+  if (
+    !selected ||
+    !repairEligible ||
+    !repairResult ||
+    repairError ||
+    repairValidating ||
+    validating ||
+    importing
+  ) {
+    return;
+  }
+
+  const validated = JSON.parse(repairResult);
+
+  if (
+    validated.mode !== "REPAIR_VALIDATION_ONLY" ||
+    Number(validated.missing_runners_identified) !==
+      expectedRepairCount
+  ) {
+    return;
+  }
+
+  const approved = window.confirm(
+    `Restore ${expectedRepairCount} missing runners ` +
+    `for ${repairMeetingName}?\n\n` +
+    `Existing races and runners will be preserved.\n` +
+    `This will permanently create missing runner records.\n\n` +
+    `Continue with permanent repair?`
+  );
+
+  if (!approved) return;
+
+  setRepairValidating(true);
+  setRepairResult("");
+  setRepairError("");
+
+  try {
+    const response = await repairPuntingFormRunners(
+      selected,
+      "RESTORE_MISSING_RUNNERS"
+    );
+
+    if (!response.success) {
+      setRepairError(
+        response.error || "Runner repair failed"
+      );
+      return;
+    }
+
+    const result = response.result;
+
+    if (
+      result?.mode !== "RUNNER_REPAIR" ||
+      result?.repair_verification !== "PASS" ||
+      Number(result?.new_runners) !==
+        expectedRepairCount ||
+      Number(result?.remaining_missing_runners) !== 0
+    ) {
+      setRepairError(
+        "Repair response requires reconciliation. Do not retry."
+      );
+
+      setRepairResult(
+        JSON.stringify(result, null, 2)
+      );
+
+      return;
+    }
+
+    setRepairResult(
+      JSON.stringify(result, null, 2)
+    );
+
+  } catch {
+    setRepairError(
+      "Repair response unavailable. Check database state before retrying."
+    );
+  } finally {
+    setRepairValidating(false);
+  }
+}
 
 async function handleValidateRunnerRepair() {
   if (
@@ -286,8 +370,10 @@ if (response.success) {
                 : "font-semibold text-emerald-300"
             }>
               {repairError
-                ? "Repair validation requires review"
-                : "Runner repair validation successful"}
+                ? "Runner repair requires review"
+                : JSON.parse(repairResult).mode === "RUNNER_REPAIR"
+                  ? "Permanent runner repair successful"
+                  : "Runner repair validation successful"}
             </p>
 
             <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-sm">
@@ -296,9 +382,32 @@ if (response.success) {
           </div>
         )}
 
+        {repairResult &&
+          !repairError &&
+          JSON.parse(repairResult).mode ===
+            "REPAIR_VALIDATION_ONLY" &&
+          Number(
+            JSON.parse(repairResult)
+              .missing_runners_identified
+          ) === expectedRepairCount && (
+            <button
+              type="button"
+              disabled={
+                repairValidating ||
+                validating ||
+                importing
+              }
+              onClick={handlePermanentRunnerRepair}
+              className="rounded bg-emerald-400 px-4 py-2 font-semibold text-black disabled:opacity-50"
+            >
+              Restore {expectedRepairCount} missing runners
+            </button>
+        )}
+
         <p className="text-xs text-zinc-400">
-          Validation only. Permanent runner repair
-          is not yet enabled.
+          Permanent repair is restricted to the approved
+          Tuesday races. Existing races and runner
+          records will be preserved.
         </p>
       </section>
     )}
