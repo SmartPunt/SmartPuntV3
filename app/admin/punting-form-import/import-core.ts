@@ -177,16 +177,40 @@ export async function processPuntingFormMeeting(
       conditions[0]
     );
 
+        const evidenceBlockers = preview.blockers.slice(
+      base.blockers.length
+    );
+
+    const deferrableEvidenceBlockers = new Set([
+      "No conditions snapshot available",
+      "No scratchings snapshot available",
+      "No unique meeting condition in latest snapshot",
+      "Unknown track rating",
+    ]);
+
+    if (evidenceBlockers.length > 0) {
+      const onlyMissingEvidence = evidenceBlockers.every(
+        (message) => deferrableEvidenceBlockers.has(message)
+      );
+
+      if (automated && onlyMissingEvidence) {
+        throw new Error(
+          "AUTOMATION_DEFERRED: " +
+            evidenceBlockers.join("; ")
+        );
+      }
+
+      throw new Error(evidenceBlockers.join("; "));
+    }
+
     if (
       !preview.meeting.scratchings_collected_utc ||
       !preview.meeting.conditions_collected_utc
     ) {
-      throw new Error("Missing conditions or scratchings evidence");
-    }
-
-    if (preview.blockers.length > base.blockers.length) {
       throw new Error(
-        preview.blockers.slice(base.blockers.length).join("; ")
+        automated
+          ? "AUTOMATION_DEFERRED: Missing conditions or scratchings evidence"
+          : "Missing conditions or scratchings evidence"
       );
     }
 
