@@ -5,6 +5,7 @@ import {
   validatePuntingFormMeeting,
   importPuntingFormMeeting,
   validatePuntingFormRunnerRepair,
+  testPuntingFormRunnerRepair,
   repairPuntingFormRunners,
 } from "./import-actions";
 
@@ -59,6 +60,9 @@ const [repairResult, setRepairResult] =
 const [repairError, setRepairError] =
   useState("");
 
+const [rollbackPassed, setRollbackPassed] =
+  useState(false);
+
 const repairMeetingName = String(
   preview?.meeting.meeting_name ?? ""
 ).trim().toLowerCase();
@@ -67,19 +71,104 @@ const repairExpectedCounts: Record<string, number> = {
   bendigo: 16,
   narromine: 28,
   taree: 3,
+  albany: 6,
+};
+
+const repairExpectedDates: Record<string, string> = {
+  bendigo: "2026-12-01",
+  narromine: "2026-12-01",
+  taree: "2026-12-01",
+  albany: "2026-12-03",
 };
 
 const expectedRepairCount =
   repairExpectedCounts[repairMeetingName] ?? 0;
 
 const repairEligible =
-  preview?.meeting.meeting_date === "2026-12-01" &&
-  expectedRepairCount > 0;
+  preview?.meeting.meeting_date ===
+    repairExpectedDates[repairMeetingName] &&
+  expectedRepairCount > 0 &&
+  (
+    repairMeetingName !== "albany" ||
+    selected === "244570"
+  );
+
+async function handleRollbackRunnerRepair() {
+  if (
+    !selected ||
+    !repairEligible ||
+    repairValidating ||
+    validating ||
+    importing ||
+    !repairResult ||
+    repairError
+  ) {
+    return;
+  }
+
+  const validated = JSON.parse(repairResult);
+
+  if (
+    validated.mode !== "REPAIR_VALIDATION_ONLY" ||
+    Number(validated.missing_runners_identified) !==
+      expectedRepairCount
+  ) {
+    return;
+  }
+
+  setRollbackPassed(false);
+  setRepairValidating(true);
+  setRepairError("");
+
+  try {
+    const response =
+      await testPuntingFormRunnerRepair(selected);
+
+    if (!response.success) {
+      setRepairError(
+        response.error || "Rollback test failed"
+      );
+      return;
+    }
+
+    const result = response.result;
+
+    setRepairResult(
+      JSON.stringify(result, null, 2)
+    );
+
+    if (
+      result?.mode !== "REPAIR_VALIDATION_ONLY" ||
+      result?.rollback_test !== "PASS" ||
+      result?.rollback_confirmed !== true ||
+      result?.post_rollback_validation_matched !== true ||
+      Number(result?.test_runners_inserted) !==
+        expectedRepairCount ||
+      Number(result?.permanent_runner_records_created) !== 0 ||
+      Number(result?.permanent_horse_records_created) !== 0
+    ) {
+      setRepairError(
+        "Rollback verification failed. Do not proceed."
+      );
+      return;
+    }
+
+    setRollbackPassed(true);
+
+  } catch {
+    setRepairError(
+      "Rollback response unavailable. Check database state."
+    );
+  } finally {
+    setRepairValidating(false);
+  }
+}
 
 async function handlePermanentRunnerRepair() {
   if (
     !selected ||
     !repairEligible ||
+    !rollbackPassed ||
     !repairResult ||
     repairError ||
     repairValidating ||
@@ -93,6 +182,8 @@ async function handlePermanentRunnerRepair() {
 
   if (
     validated.mode !== "REPAIR_VALIDATION_ONLY" ||
+    validated.rollback_test !== "PASS" ||
+    validated.rollback_confirmed !== true ||
     Number(validated.missing_runners_identified) !==
       expectedRepairCount
   ) {
@@ -160,6 +251,7 @@ async function handlePermanentRunnerRepair() {
 }
 
 async function handleValidateRunnerRepair() {
+  setRollbackPassed(false);
   if (
     !selected ||
     !repairEligible ||
@@ -236,7 +328,7 @@ async function handleImportMeeting() {
     `Expected new races: ${missingRaces}\n` +
     `Expected new runner records: ${proposedRunners}\n\n` +
     `All new races will remain drafts.\n` +
-    `Emergency entries are excluded.\n` +
+        `Emergency entries are included but are not confirmed starters.\n` +
     `Scratchings and place terms remain provisional.\n\n` +
     `Continue with permanent draft import?`
   );
@@ -327,9 +419,10 @@ if (response.success) {
         </h2>
 
         <p className="text-sm text-zinc-300">
-          Restricted repair for Tuesday 1 December 2026.
+          Restricted repair for the approved meeting and races.
           Existing races, runners and horse profiles will
-          be preserved.
+          be preserved. A successful rollback test is required
+          before permanent restoration.
         </p>
 
         <p className="font-semibold text-amber-200">
@@ -384,6 +477,36 @@ if (response.success) {
 
         {repairResult &&
           !repairError &&
+          !rollbackPassed &&
+          JSON.parse(repairResult).mode ===
+            "REPAIR_VALIDATION_ONLY" &&
+          Number(
+            JSON.parse(repairResult)
+              .missing_runners_identified
+          ) === expectedRepairCount && (
+            <button
+              type="button"
+              disabled={
+                repairValidating ||
+                validating ||
+                importing
+              }
+              onClick={handleRollbackRunnerRepair}
+              className="rounded bg-amber-300 px-4 py-2 font-semibold text-black disabled:opacity-50"
+            >
+              Run rollback test
+            </button>
+        )}
+
+        {rollbackPassed && (
+          <p className="font-semibold text-emerald-300">
+            Rollback test passed — no permanent records created.
+          </p>
+        )}
+
+        {repairResult &&
+          !repairError &&
+          rollbackPassed &&
           JSON.parse(repairResult).mode ===
             "REPAIR_VALIDATION_ONLY" &&
           Number(
@@ -406,8 +529,8 @@ if (response.success) {
 
         <p className="text-xs text-zinc-400">
           Permanent repair is restricted to the approved
-          Tuesday races. Existing races and runner
-          records will be preserved.
+          races and missing runner identities. Existing
+          races and runner records will be preserved.
         </p>
       </section>
     )}
