@@ -11,9 +11,13 @@ export async function processPuntingFormMeeting(
   actorId: string,
   automated = false,
   scheduled = false,
-  repair = false
+  repair = false,
+  rollbackTest = false
 ) {
   try {
+    if (rollbackTest && (!repair || !validateOnly)) {
+      throw new Error("Invalid runner repair test mode");
+    }
     if (repair && (automated || scheduled)) {
       throw new Error(
         "Only manual runner repair is authorised"
@@ -462,19 +466,28 @@ const supabase = createClient(url, serviceKey, {
   },
 });
 
-const importFunction = repair
-  ? "smartpunt_repair_mapped_runners"
-  : scheduled && !validateOnly
-    ? "smartpunt_import_new_mapped_meeting"
-    : "smartpunt_import_mapped_meeting";
+const importFunction = rollbackTest
+  ? "smartpunt_test_runner_repair"
+  : repair
+    ? "smartpunt_repair_mapped_runners"
+    : scheduled && !validateOnly
+      ? "smartpunt_import_new_mapped_meeting"
+      : "smartpunt_import_mapped_meeting";
+
+const rpcPayload = rollbackTest
+  ? {
+      p_meeting: meetingPayload,
+      p_races: repairRacePayload,
+    }
+  : {
+      p_meeting: meetingPayload,
+      p_races: repairRacePayload,
+      p_validate_only: validateOnly,
+    };
 
 const { data, error } = await supabase.rpc(
   importFunction,
-  {
-    p_meeting: meetingPayload,
-    p_races: repairRacePayload,
-    p_validate_only: validateOnly,
-  }
+  rpcPayload
 );
 
     if (error) {
