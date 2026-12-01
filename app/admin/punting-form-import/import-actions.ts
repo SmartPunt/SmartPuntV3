@@ -12,7 +12,8 @@ import {
 async function runAuthorisedImport(
   meetingId: string,
   validateOnly: boolean,
-  repair = false
+  repair = false,
+  rollbackTest = false
 ) {
   try {
     const profile = await getCurrentProfile();
@@ -30,7 +31,8 @@ async function runAuthorisedImport(
       profile.id,
       false,
       false,
-      repair
+      repair,
+      rollbackTest
     );
   } catch (error) {
     console.error(
@@ -62,6 +64,17 @@ export async function validatePuntingFormRunnerRepair(
 ) {
   return runAuthorisedImport(
     meetingId,
+    true,
+    true
+  );
+}
+
+export async function testPuntingFormRunnerRepair(
+  meetingId: string
+) {
+  return runAuthorisedImport(
+    meetingId,
+    true,
     true,
     true
   );
