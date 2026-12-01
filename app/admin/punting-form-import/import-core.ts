@@ -367,6 +367,8 @@ const approvedRepairRaces = new Set([
   "1379838",
   "1379839",
   "1379765",
+  "1380354",
+  "1380358",
 ]);
 
 const repairRacePayload = repair
@@ -384,13 +386,22 @@ if (repair) {
     bendigo: 7,
     narromine: 6,
     taree: 1,
+    albany: 2,
+  };
+
+  const expectedRepairDates: Record<string, string> = {
+    bendigo: "2026-12-01",
+    narromine: "2026-12-01",
+    taree: "2026-12-01",
+    albany: "2026-12-03",
   };
 
   const expectedRaceCount =
     expectedRaceCounts[repairMeetingName];
 
   if (
-    preview.meeting.meeting_date !== "2026-12-01" ||
+    preview.meeting.meeting_date !==
+      expectedRepairDates[repairMeetingName] ||
     !expectedRaceCount ||
     repairRacePayload.length !== expectedRaceCount
   ) {
