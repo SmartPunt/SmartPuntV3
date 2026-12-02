@@ -39,5 +39,84 @@ export function attachEvidence(p: ReturnType<typeof translateMeeting>, scratch?:
  for(const u of updates)u.scratching_status_preview='SCRATCHED (snapshot)';
  }else warnings.push('No scratchings snapshot available');
  }catch(e){warnings.push(e instanceof Error?e.message:'Invalid scratching evidence');}
+
+ // Resolve barrier inconsistencies only after scratching
+ // evidence has been successfully applied.
+ if (scratchTime && warnings.length === 0) {
+   for (const race of p.races) {
+     const allRunners = [
+       ...race.runners_json_preview,
+       ...race.emergency_runners_preview,
+     ];
+
+     const activeRunners = allRunners.filter(
+       runner =>
+         runner.scratching_status_preview !==
+         'SCRATCHED (snapshot)'
+     );
+
+     const validDraw = (
+       entries: Record<string, any>[],
+       field: string
+     ): boolean => {
+       const barriers = entries.map(
+         runner => Number(runner[field])
+       );
+
+       return (
+         barriers.every(
+           barrier =>
+             Number.isSafeInteger(barrier) &&
+             barrier > 0
+         ) &&
+         new Set(barriers).size === barriers.length
+       );
+     };
+
+     const raceNumber = race.race.race_number;
+
+     // Keep the current provider barriers whenever valid.
+     if (validDraw(activeRunners, 'barrier')) {
+       continue;
+     }
+
+     // A fallback must be valid for the entire original
+     // field, including scratched and emergency runners.
+     if (!validDraw(allRunners, 'original_barrier')) {
+       warnings.push(
+         `Race ${raceNumber}: duplicate active barriers and invalid original barrier draw`
+       );
+       continue;
+     }
+
+     // Apply the original draw consistently across the
+     // entire race. Never mix current and original barriers.
+     for (const runner of allRunners) {
+       runner.barrier = String(
+         Number(runner.original_barrier)
+       );
+     }
+
+     race.warnings = race.warnings.filter(
+       warning =>
+         !warning.includes(
+           'duplicate barrier'
+         )
+     );
+
+     race.warnings.push(
+       `Race ${raceNumber}: inconsistent adjusted barriers; original barrier draw used pending provider correction`
+     );
+
+     console.warn(
+       'Punting Form original barrier fallback',
+       {
+         meetingId: mid,
+         raceId: race.race.provider_race_id,
+         raceNumber,
+       }
+     );
+   }
+ }
  return {...p,meeting:{...p.meeting,track_condition:rating,scratchings_collected_utc:scratchTime,conditions_collected_utc:conditionTime,condition_provider_update:providerUpdate},blockers:[...p.blockers,...warnings]};
 }
