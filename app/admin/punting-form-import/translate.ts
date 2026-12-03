@@ -12,7 +12,31 @@ export function translateMeeting(m: Row, races: Row[], runners: Row[]) {
  const x=raw(r), rid=s(r.race_id), start=new Date(r.start_time_utc); check(s(x.raceId)===rid&&x.number===Number(r.race_number)&&x.distance===Number(r.distance_m)&&Number.isFinite(start.getTime()),'Race identity or time mismatch');
  const ordinary:Row[]=[], emergency:Row[]=[], provenance:Row[]=[], emergencyProvenance:Row[]=[], warnings:string[]=[]; const seen=[new Set<string>(),new Set<string>(),new Set<string>(),new Set<string>()];
  const entries=runners.filter(u=>s(u.race_id)===rid).sort((a,b)=>Number(a.tab_number)-Number(b.tab_number)); check(entries.length>0&&entries.length<=100,'Invalid runner count');
- for(const u of entries){ const v=raw(u), name=v.name, n=Number(u.tab_number), b=Number(u.barrier), id=s(u.runner_id); check(typeof name==='string'&&name.trim()&&s(v.raceId)===rid&&s(v.runnerId)===id&&name===u.horse_name&&n===v.tabNo&&b===v.barrier&&Number.isInteger(n)&&n>0&&Number.isInteger(b)&&b>0, 'Runner identity mismatch');
+ for(const u of entries){
+  const v=raw(u), name=v.name, n=Number(u.tab_number), b=Number(u.barrier), id=s(u.runner_id);
+
+  check(
+   typeof name==='string' &&
+   name.trim() &&
+   s(v.raceId)===rid &&
+   s(v.runnerId)===id &&
+   name===u.horse_name &&
+   n===v.tabNo &&
+   b===v.barrier &&
+   Number.isInteger(n) &&
+   n>0 &&
+   u.barrier!=null &&
+   s(u.barrier).trim()!=='' &&
+   Number.isInteger(b) &&
+   b>=0,
+   'Runner identity mismatch'
+  );
+
+  if(b===0){
+   warnings.push(
+    `${name}: provider barrier is zero; original draw validation required`
+   );
+  }
  [id,s(n),s(b),name.toLowerCase().trim().replace(/\s+/g,' ')].forEach((k,i)=>{if(seen[i].has(k)){if(i===2) warnings.push(`${name}: duplicate barrier ${b}; unresolved, import blocked`); else throw new Error(`${name}: duplicate identity or number`);} seen[i].add(k);});
  check(v.emergencyIndicator===true||v.emergencyIndicator===false,`${name}: unsupported runner status`); check(!horses.has(id)||horses.get(id)===name,'Conflicting provider horse identity'); horses.set(id,name);
  const f=(v.last10||'').trim(); check(/^[0-9xX\s]*$/.test(f),'Unsupported form'); const form=f.replace(/[^0-9]/g,''); check(Number.isInteger(v.careerStarts)&&form.length<=v.careerStarts,'Invalid career starts');
