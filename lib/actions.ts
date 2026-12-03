@@ -4086,6 +4086,7 @@ async function saveCalculatorPredictionsForRace(
     skipPowerRatingWrite = false,
     skipTipEvolutionWrite = false,
     preserveExistingVersion = false,
+    calculationOnly = false,
   }: {
     writeReason: CalculatorSnapshotWriteReason;
     excludeScratched?: boolean;
@@ -4093,6 +4094,7 @@ async function saveCalculatorPredictionsForRace(
     skipPowerRatingWrite?: boolean;
     skipTipEvolutionWrite?: boolean;
     preserveExistingVersion?: boolean;
+    calculationOnly?: boolean;
   },
 ) {
   const supabase = await createClient();
