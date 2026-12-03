@@ -12,19 +12,94 @@ export function attachEvidence(p: ReturnType<typeof translateMeeting>, scratch?:
  const mid=p.meeting.provider_meeting_id, date=p.meeting.meeting_date, track=p.meeting.meeting_name;
  const warnings:string[]=[];
  let rating:string|null=null, scratchTime:string|null=null, conditionTime:string|null=null, providerUpdate:string|null=null;
+ let conditionProvisional = false;
  try {
- const c=payload(condition,'conditions');
- if(c){conditionTime=c.collected; const matches=c.entries.filter(x=>String(x.meetingId)===mid);
- if(matches.length===0) throw new Error('Meeting condition not yet available');
- if(matches.length>1) throw new Error('Duplicate meeting conditions in latest snapshot');
- const x=matches[0]; if(String(x.meetingDate).slice(0,10)!==date||x.track!==track) throw new Error('Condition identity mismatch');
- if(x.abandonded!==false) throw new Error('Meeting abandoned or abandonment status unknown');
- const kind=String(x.trackCondition), num=String(x.trackConditionNumber);
- if(!['Good','Soft','Heavy','Synthetic','Firm'].includes(kind)) throw new Error('Unknown track rating');
- rating=kind+(/^[1-9]|10$/.test(num)&&/^(?:[1-9]|10)$/.test(num)?' '+num:'');
- providerUpdate=typeof x.lastUpdate==='string'?x.lastUpdate:null;
- } else warnings.push('No conditions snapshot available');
- } catch(e){warnings.push(e instanceof Error?e.message:'Invalid conditions evidence');}
+   const c = payload(condition, 'conditions');
+
+   if (!c) {
+     warnings.push('No conditions snapshot available');
+   } else {
+     conditionTime = c.collected;
+
+     const matches = c.entries.filter(
+       x => String(x.meetingId) === mid
+     );
+
+     if (matches.length > 1) {
+       throw new Error(
+         'Duplicate meeting conditions in latest snapshot'
+       );
+     }
+
+     if (matches.length === 0) {
+       rating = 'Good';
+       conditionProvisional = true;
+     } else {
+       const x = matches[0];
+
+       if (
+         String(x.meetingDate).slice(0, 10) !== date ||
+         x.track !== track
+       ) {
+         throw new Error('Condition identity mismatch');
+       }
+
+       if (x.abandonded !== false) {
+         throw new Error(
+           'Meeting abandoned or abandonment status unknown'
+         );
+       }
+
+       const kind = String(
+         x.trackCondition ?? ''
+       ).trim();
+
+       const num = String(
+         x.trackConditionNumber ?? ''
+       );
+
+       if (
+         ['', 'Unknown', 'Not Available', 'TBA'].includes(kind)
+       ) {
+         rating = 'Good';
+         conditionProvisional = true;
+       } else if (
+         ['Good', 'Soft', 'Heavy', 'Synthetic', 'Firm'].includes(kind)
+       ) {
+         rating =
+           kind +
+           (/^(?:[1-9]|10)$/.test(num)
+             ? ' ' + num
+             : '');
+
+         providerUpdate =
+           typeof x.lastUpdate === 'string'
+             ? x.lastUpdate
+             : null;
+       } else {
+         throw new Error('Unknown track rating');
+       }
+     }
+   }
+
+   if (conditionProvisional) {
+     console.warn(
+       'Punting Form provisional Good condition',
+       {
+         meetingId: mid,
+         meetingDate: date,
+         track,
+         conditionsCollectedUtc: conditionTime,
+       }
+     );
+   }
+ } catch (e) {
+   warnings.push(
+     e instanceof Error
+       ? e.message
+       : 'Invalid conditions evidence'
+   );
+ }
  try {
  const a=payload(scratch,'scratchings');
  if(a){scratchTime=a.collected; const matched=new Set<string>(); const updates:Record<string,unknown>[]=[];
@@ -134,5 +209,16 @@ export function attachEvidence(p: ReturnType<typeof translateMeeting>, scratch?:
      );
    }
  }
- return {...p,meeting:{...p.meeting,track_condition:rating,scratchings_collected_utc:scratchTime,conditions_collected_utc:conditionTime,condition_provider_update:providerUpdate},blockers:[...p.blockers,...warnings]};
+ return {
+   ...p,
+   meeting: {
+     ...p.meeting,
+     track_condition: rating,
+     track_condition_provisional: conditionProvisional,
+     scratchings_collected_utc: scratchTime,
+     conditions_collected_utc: conditionTime,
+     condition_provider_update: providerUpdate,
+   },
+   blockers: [...p.blockers, ...warnings],
+ };
 }
