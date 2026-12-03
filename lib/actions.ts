@@ -4087,6 +4087,7 @@ async function saveCalculatorPredictionsForRace(
     skipTipEvolutionWrite = false,
     preserveExistingVersion = false,
     calculationOnly = false,
+    internalDatabaseClient,
   }: {
     writeReason: CalculatorSnapshotWriteReason;
     excludeScratched?: boolean;
@@ -4095,9 +4096,24 @@ async function saveCalculatorPredictionsForRace(
     skipTipEvolutionWrite?: boolean;
     preserveExistingVersion?: boolean;
     calculationOnly?: boolean;
+    internalDatabaseClient?: Awaited<ReturnType<typeof createClient>>;
   },
 ) {
-  const supabase = await createClient();
+  if (
+    internalDatabaseClient &&
+    (
+      !calculationOnly ||
+      !excludeScratched ||
+      writeReason !== "approved_live_refresh"
+    )
+  ) {
+    throw new Error(
+      "SmartPunt blocked an invalid internal calculator request.",
+    );
+  }
+
+  const supabase =
+    internalDatabaseClient ?? (await createClient());
 
   function chunkIds(ids: number[], size = 200) {
     const cleanIds = Array.from(new Set(ids.map(Number).filter(Boolean)));
