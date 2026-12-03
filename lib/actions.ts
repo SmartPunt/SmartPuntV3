@@ -4382,7 +4382,7 @@ const qualifiedTip = getQualifiedCalculatorTip(scoredRunners, {
     meetingForSnapshot?.meeting_date || null,
 });
 
-if (!skipTipEvolutionWrite) {
+if (!calculationOnly && !skipTipEvolutionWrite) {
   try {
     await recordCalculatorTipEvolution({
       raceId,
@@ -4401,7 +4401,7 @@ if (!skipTipEvolutionWrite) {
   }
 }
 
-if (saveClassificationSnapshot) {
+if (!calculationOnly && saveClassificationSnapshot) {
   const activeRunnerCount = fieldRunners.filter(
     (runner) => runner.scratched !== true,
   ).length;
@@ -4515,6 +4515,16 @@ function getSmartPuntTipType(runnerId: number) {
     settled_at: null,
     updated_at: now,
   }));
+
+  if (calculationOnly) {
+    return {
+      raceId: Number(raceId),
+      scoringVersion: SMARTPUNT_SCORING_VERSION,
+      calculatedAt: now,
+      calculatorPredictions: payload,
+      powerRatingPredictions: powerRatingPayload,
+    };
+  }
 
   try {
     if (!preserveExistingVersion) {
