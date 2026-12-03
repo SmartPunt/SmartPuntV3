@@ -75,16 +75,32 @@ export function attachEvidence(p: ReturnType<typeof translateMeeting>, scratch?:
 
      const raceNumber = race.race.race_number;
 
-     // Keep the current provider barriers whenever valid.
-     if (validDraw(activeRunners, 'barrier')) {
-       continue;
-     }
+      // Keep the current provider barriers only when
+      // every entered runner has a positive barrier
+      // and the active field has a valid unique draw.
+      const allBarriersPositive = allRunners.every(
+        runner => {
+          const barrier = Number(runner.barrier);
+
+          return (
+            Number.isSafeInteger(barrier) &&
+            barrier > 0
+          );
+        }
+      );
+
+      if (
+        allBarriersPositive &&
+        validDraw(activeRunners, 'barrier')
+      ) {
+        continue;
+      }
 
      // A fallback must be valid for the entire original
      // field, including scratched and emergency runners.
      if (!validDraw(allRunners, 'original_barrier')) {
        warnings.push(
-         `Race ${raceNumber}: duplicate active barriers and invalid original barrier draw`
+         `Race ${raceNumber}: invalid current barrier draw and invalid original barrier draw`
        );
        continue;
      }
