@@ -4580,6 +4580,207 @@ function getSmartPuntTipType(runnerId: number) {
     });
   }
 }
+export async function calculateMaintenancePredictions(
+  raceId: number,
+  automationSecret: string,
+) {
+  const { createHash, timingSafeEqual } =
+    await import("node:crypto");
+
+  const expectedSecret =
+    process.env.SMARTPUNT_V1_AUTOMATION_SECRET;
+
+  if (
+    !expectedSecret ||
+    expectedSecret.length < 32 ||
+    typeof automationSecret !== "string"
+  ) {
+    throw new Error("Unauthorised maintenance request.");
+  }
+
+  const suppliedHash = createHash("sha256")
+    .update(automationSecret)
+    .digest();
+
+  const expectedHash = createHash("sha256")
+    .update(expectedSecret)
+    .digest();
+
+  if (!timingSafeEqual(suppliedHash, expectedHash)) {
+    throw new Error("Unauthorised maintenance request.");
+  }
+
+  if (!Number.isSafeInteger(raceId) || raceId <= 0) {
+    throw new Error("Invalid maintenance race ID.");
+  }
+
+  if (
+    process.env.SMARTPUNT_V1_CALCULATION_TEST !== "enabled"
+  ) {
+    throw new Error("Maintenance calculation testing is disabled.");
+  }
+
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (
+    !url ||
+    !serviceKey ||
+    new URL(url).origin !==
+      "https://fmjzbtnvusbzmdwxzxlu.supabase.co"
+  ) {
+    throw new Error("Invalid V1 database configuration.");
+  }
+
+  const { createClient: createInternalClient } =
+    await import("@supabase/supabase-js");
+
+  const supabase = createInternalClient(
+    url,
+    serviceKey,
+    {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    },
+  );
+
+  const todayPerth = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Australia/Perth",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  const { data: race, error: raceError } = await supabase
+    .from("races")
+    .select("id, meeting_id, status, abandoned_at")
+    .eq("id", raceId)
+    .single();
+
+  if (
+    raceError ||
+    !race ||
+    race.status !== "published" ||
+    race.abandoned_at !== null
+  ) {
+    throw new Error("Race is not eligible for calculation testing.");
+  }
+
+  const { data: meeting, error: meetingError } =
+    await supabase
+      .from("meetings")
+      .select(
+        "meeting_date, calculator_released_at, abandoned_at",
+      )
+      .eq("id", race.meeting_id)
+      .single();
+
+  if (
+    meetingError ||
+    !meeting ||
+    meeting.meeting_date !== todayPerth ||
+    !meeting.calculator_released_at ||
+    meeting.abandoned_at !== null
+  ) {
+    throw new Error("Meeting is not eligible for calculation testing.");
+  }
+
+  const { data: runners, error: runnerError } =
+    await supabase
+      .from("race_runners")
+      .select(
+        "id, scratched, finishing_position, settled_at, starting_price, won, placed",
+      )
+      .eq("race_id", raceId);
+
+  if (runnerError || !runners) {
+    throw new Error("Unable to verify race runners.");
+  }
+
+  if (
+    runners.some(
+      (runner) =>
+        runner.finishing_position !== null ||
+        runner.settled_at !== null ||
+        runner.starting_price !== null ||
+        runner.won === true ||
+        runner.placed === true,
+    )
+  ) {
+    throw new Error("Existing race results are protected.");
+  }
+
+  const activeRunnerIds = runners
+    .filter((runner) => runner.scratched === false)
+    .map((runner) => Number(runner.id))
+    .sort((a, b) => a - b);
+
+  if (activeRunnerIds.length < 2) {
+    throw new Error("Insufficient active runners.");
+  }
+
+  const result = await saveCalculatorPredictionsForRace(
+    raceId,
+    {
+      writeReason: "approved_live_refresh",
+      excludeScratched: true,
+      calculationOnly: true,
+      saveClassificationSnapshot: false,
+      skipPowerRatingWrite: true,
+      skipTipEvolutionWrite: true,
+      preserveExistingVersion: true,
+      internalDatabaseClient: supabase,
+    },
+  );
+
+  if (!result) {
+    throw new Error("Calculator returned no test payload.");
+  }
+
+  const calculatorIds = result.calculatorPredictions
+    .map((prediction) => prediction.runner_id)
+    .sort((a, b) => a - b);
+
+  const powerIds = result.powerRatingPredictions
+    .map((prediction) => prediction.runner_id)
+    .sort((a, b) => a - b);
+
+  const calculatorCoverageMatches =
+    JSON.stringify(calculatorIds) ===
+    JSON.stringify(activeRunnerIds);
+
+  const powerCoverageMatches =
+    JSON.stringify(powerIds) ===
+    JSON.stringify(activeRunnerIds);
+
+  const missingPowerRatings =
+    result.powerRatingPredictions
+      .filter(
+        (prediction) =>
+          prediction.power_rating === null ||
+          prediction.power_rank === null,
+      )
+      .map((prediction) => ({
+        runner_id: prediction.runner_id,
+        horse_name: prediction.horse_name,
+      }));
+
+  return {
+    success: true,
+    mode: "CALCULATION_ONLY",
+    execution_authorised: false,
+    database_writes: 0,
+    calculator_recalculations: 1,
+    active_runner_count: activeRunnerIds.length,
+    calculator_coverage_matches: calculatorCoverageMatches,
+    power_coverage_matches: powerCoverageMatches,
+    missing_power_ratings: missingPowerRatings,
+    ...result,
+  };
+}
 export async function loadCalculatorReportResultsAction(
   formData: FormData,
 ): Promise<void> {
