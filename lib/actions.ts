@@ -4722,6 +4722,41 @@ export async function calculateMaintenancePredictions(
     throw new Error("Insufficient active runners.");
   }
 
+  const {
+    data: predictionStateBefore,
+    error: predictionStateBeforeError,
+  } = await supabase.rpc(
+    "smartpunt_read_prediction_state",
+    {
+      p_race_id: raceId,
+    },
+  );
+
+  if (
+    predictionStateBeforeError ||
+    !predictionStateBefore ||
+    predictionStateBefore.status !== "READY" ||
+    Number(predictionStateBefore.race_id) !== raceId ||
+    predictionStateBefore.race_status !== "published" ||
+    predictionStateBefore.meeting_date !== todayPerth ||
+    predictionStateBefore.calculator_released !== true ||
+    predictionStateBefore.database_writes !== 0 ||
+    predictionStateBefore.calculator_recalculations !== 0 ||
+    predictionStateBefore.execution_authorised !== false ||
+    typeof predictionStateBefore.scoring_fingerprint !== "string" ||
+    !/^[a-f0-9]{32}$/.test(
+      predictionStateBefore.scoring_fingerprint,
+    ) ||
+    typeof predictionStateBefore.prediction_state_fingerprint !== "string" ||
+    !/^[a-f0-9]{32}$/.test(
+      predictionStateBefore.prediction_state_fingerprint,
+    )
+  ) {
+    throw new Error(
+      "Unable to verify initial prediction state.",
+    );
+  }
+
   const result = await saveCalculatorPredictionsForRace(
     raceId,
     {
@@ -4738,6 +4773,44 @@ export async function calculateMaintenancePredictions(
 
   if (!result) {
     throw new Error("Calculator returned no test payload.");
+  }
+
+  const {
+    data: predictionStateAfter,
+    error: predictionStateAfterError,
+  } = await supabase.rpc(
+    "smartpunt_read_prediction_state",
+    {
+      p_race_id: raceId,
+    },
+  );
+
+  if (
+    predictionStateAfterError ||
+    !predictionStateAfter ||
+    predictionStateAfter.status !== "READY" ||
+    Number(predictionStateAfter.race_id) !== raceId ||
+    predictionStateAfter.race_status !== "published" ||
+    predictionStateAfter.meeting_date !== todayPerth ||
+    predictionStateAfter.calculator_released !== true ||
+    predictionStateAfter.database_writes !== 0 ||
+    predictionStateAfter.calculator_recalculations !== 0 ||
+    predictionStateAfter.execution_authorised !== false
+  ) {
+    throw new Error(
+      "Unable to verify final prediction state.",
+    );
+  }
+
+  if (
+    predictionStateAfter.scoring_fingerprint !==
+      predictionStateBefore.scoring_fingerprint ||
+    predictionStateAfter.prediction_state_fingerprint !==
+      predictionStateBefore.prediction_state_fingerprint
+  ) {
+    throw new Error(
+      "Calculation inputs or predictions changed during calculation. Retry required.",
+    );
   }
 
   const calculatorIds = result.calculatorPredictions
