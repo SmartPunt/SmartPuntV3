@@ -4851,6 +4851,13 @@ export async function calculateMaintenancePredictions(
     calculator_coverage_matches: calculatorCoverageMatches,
     power_coverage_matches: powerCoverageMatches,
     missing_power_ratings: missingPowerRatings,
+
+    scoring_fingerprint:
+      predictionStateBefore.scoring_fingerprint,
+
+    prediction_state_fingerprint:
+      predictionStateBefore.prediction_state_fingerprint,
+
     ...result,
   };
 }
