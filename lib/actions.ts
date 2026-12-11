@@ -4200,6 +4200,21 @@ async function saveCalculatorPredictionsForRace(
   const meetingIsReleased =
     Boolean(snapshotMeeting.calculator_released_at);
 
+  const manualRefreshState =
+    !calculationOnly &&
+    meetingIsReleased &&
+    writeReason === "approved_live_refresh"
+      ? await serviceRoleFetch(
+          "rpc/smartpunt_read_prediction_state",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              p_race_id: raceId,
+            }),
+          },
+        )
+      : null;
+
   if (
     meetingIsReleased &&
     writeReason !== "approved_live_refresh"
@@ -4547,6 +4562,16 @@ function getSmartPuntTipType(runnerId: number) {
       calculatorPredictions: payload,
       powerRatingPredictions: powerRatingPayload,
     };
+  }
+
+  if (manualRefreshState !== null) {
+    console.info(
+      "[SmartPunt Manual Refresh State]",
+      {
+        raceId,
+        predictionState: manualRefreshState,
+      },
+    );
   }
 
   try {
