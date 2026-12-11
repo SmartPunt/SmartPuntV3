@@ -4401,41 +4401,49 @@ const qualifiedTip = getQualifiedCalculatorTip(scoredRunners, {
     meetingForSnapshot?.meeting_date || null,
 });
 
-if (!calculationOnly && !skipTipEvolutionWrite) {
-  try {
-    await recordCalculatorTipEvolution({
-      raceId,
-      scoredRunners,
-      raceConfidence,
-      qualifiedTip,
-      changedAt: now,
-    });
-  } catch (tipEvolutionError) {
-    console.error(
-      "Calculator tip evolution recording failed:",
-      tipEvolutionError,
-    );
 
-    throw tipEvolutionError;
+  async function recordPredictionSnapshotSideEffects() {
+    if (!skipTipEvolutionWrite) {
+      try {
+        await recordCalculatorTipEvolution({
+          raceId,
+          scoredRunners,
+          raceConfidence,
+          qualifiedTip,
+          changedAt: now,
+        });
+      } catch (tipEvolutionError) {
+        console.error(
+          "Calculator tip evolution recording failed:",
+          tipEvolutionError,
+        );
+
+        throw tipEvolutionError;
+      }
+    }
+
+    if (saveClassificationSnapshot) {
+      const activeRunnerCount = fieldRunners.filter(
+        (runner) => runner.scratched !== true,
+      ).length;
+
+      await saveResearchSnapshots({
+        race: activeRace,
+        meeting: meetingForSnapshot,
+        activeRunnerCount,
+        scoredRunners,
+        raceConfidence,
+        qualifiedTip,
+        snapshotAt: now,
+        snapshotBatchId,
+      });
+    }
   }
-}
 
-if (!calculationOnly && saveClassificationSnapshot) {
-  const activeRunnerCount = fieldRunners.filter(
-    (runner) => runner.scratched !== true,
-  ).length;
+  if (!calculationOnly) {
+    await recordPredictionSnapshotSideEffects();
+  }
 
-  await saveResearchSnapshots({
-    race: activeRace,
-    meeting: meetingForSnapshot,
-    activeRunnerCount,
-    scoredRunners,
-    raceConfidence,
-    qualifiedTip,
-    snapshotAt: now,
-    snapshotBatchId,
-  });
-}
 
 function getSmartPuntTipType(runnerId: number) {
     if (!qualifiedTip || Number(qualifiedTip.runner.id) !== Number(runnerId)) {
