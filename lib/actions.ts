@@ -11198,9 +11198,7 @@ async function executeProtectedManualScratching({
     process.env.SMARTPUNT_V1_MANUAL_MAINTENANCE_EXECUTION
       !== "enabled"
   ) {
-    throw new Error(
-      "Protected manual maintenance is disabled.",
-    );
+    return null;
   }
 
   if (
@@ -11280,7 +11278,25 @@ async function executeProtectedManualScratching({
       "Maintenance meeting could not be verified.",
     );
   }
+  const todayPerth = new Intl.DateTimeFormat(
+    "sv-SE",
+    {
+      timeZone: "Australia/Perth",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    },
+  ).format(new Date());
 
+  if (String(meeting.meeting_date) > todayPerth) {
+    return null;
+  }
+
+  if (String(meeting.meeting_date) !== todayPerth) {
+    throw new Error(
+      "Historical races are not eligible for protected maintenance.",
+    );
+  }
   const meetingMaps = await serviceRoleSelect(
     `pf_meeting_map?select=pf_meeting_id` +
       `&smartpunt_meeting_id=eq.${Number(meeting.id)}` +
@@ -11292,7 +11308,14 @@ async function executeProtectedManualScratching({
       `&smartpunt_race_id=eq.${raceId}` +
       `&limit=2`,
   );
-
+  if (
+    Array.isArray(meetingMaps) &&
+    meetingMaps.length === 0 &&
+    Array.isArray(raceMaps) &&
+    raceMaps.length === 0
+  ) {
+    return null;
+  }
   if (
     !Array.isArray(meetingMaps) ||
     meetingMaps.length !== 1 ||
@@ -11332,22 +11355,6 @@ async function executeProtectedManualScratching({
   ) {
     throw new Error(
       "The race is not verified as being before its scheduled start.",
-    );
-  }
-
-  const perthToday = new Intl.DateTimeFormat(
-    "en-CA",
-    {
-      timeZone: "Australia/Perth",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    },
-  ).format(new Date());
-
-  if (scheduleInput.meetingDate !== perthToday) {
-    throw new Error(
-      "Protected maintenance currently supports today's races only.",
     );
   }
 
@@ -11442,17 +11449,269 @@ async function executeProtectedManualScratching({
     );
   }
 
+  if (
+    result.status === "APPLIED" &&
+    result.refresh_status === "pending"
+  ) {
+    try {
+      await refreshProtectedManualMaintenance(
+        raceId,
+        Number(result.audit_id),
+        scheduleInput,
+        schedule.scheduledStartUtc,
+      );
+    } catch (error) {
+      console.error(
+        "[SmartPunt Manual Maintenance Recovery Required]",
+        {
+          raceId,
+          operationKey,
+          auditId: result.audit_id,
+          error,
+        },
+      );
+
+      throw new Error(
+        "The runner change was saved, but prediction " +
+          "refresh could not be confirmed. " +
+          "Maintenance recovery is required. " +
+          `Operation reference: ${operationKey}`,
+      );
+    }
+  }
+
   return {
     raceId,
     operationKey,
     status: result.status,
-    refreshRequired:
-      result.status === "APPLIED" &&
-      result.refresh_status === "pending",
+    refreshRequired: false,
     scheduledStartUtc:
       schedule.scheduledStartUtc,
     result,
   };
+}
+
+async function refreshProtectedManualMaintenance(
+  raceId: number,
+  expectedAuditId: number,
+  scheduleInput: Parameters<
+    typeof resolvePuntingFormRaceSchedule
+  >[0],
+  expectedStart: string,
+) {
+  await requireRacingAdmin();
+
+  if (
+    process.env.SMARTPUNT_V1_MANUAL_MAINTENANCE_EXECUTION
+      !== "enabled"
+  ) {
+    throw new Error(
+      "Protected manual maintenance is disabled.",
+    );
+  }
+
+  const automationSecret =
+    process.env.SMARTPUNT_V1_AUTOMATION_SECRET;
+
+  if (!automationSecret || automationSecret.length < 32) {
+    throw new Error(
+      "Maintenance calculation configuration is missing.",
+    );
+  }
+
+  function validatePreparation(preparation: any) {
+    if (
+      !preparation ||
+      preparation.status !== "REFRESH_REQUIRED" ||
+      Number(preparation.race_id) !== raceId ||
+      preparation.pending_operations !== 1 ||
+      !Array.isArray(preparation.audit_ids) ||
+      preparation.audit_ids.length !== 1 ||
+      Number(preparation.audit_ids[0]) !== expectedAuditId ||
+      !Number.isSafeInteger(preparation.active_runners) ||
+      preparation.active_runners < 2 ||
+      typeof preparation.fingerprint !== "string" ||
+      !/^[a-f0-9]{32}$/.test(preparation.fingerprint) ||
+      Date.parse(preparation.scheduled_start) !==
+        Date.parse(expectedStart) ||
+      preparation.database_writes !== 0 ||
+      preparation.calculator_recalculations !== 0 ||
+      preparation.execution_authorised !== false
+    ) {
+      throw new Error(
+        "Manual maintenance preparation did not reconcile.",
+      );
+    }
+  }
+
+  const preparation = await serviceRoleFetch(
+    "rpc/smartpunt_prepare_manual_refresh_request",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        p_race_id: raceId,
+      }),
+    },
+  );
+
+  validatePreparation(preparation);
+
+  const calculation =
+    await calculateMaintenancePredictions(
+      raceId,
+      automationSecret,
+    );
+
+  if (
+    !calculation ||
+    calculation.success !== true ||
+    calculation.mode !== "CALCULATION_ONLY" ||
+    Number(calculation.raceId) !== raceId ||
+    calculation.scoringVersion !== "v7.4" ||
+    calculation.database_writes !== 0 ||
+    calculation.execution_authorised !== false ||
+    calculation.calculator_recalculations !== 1 ||
+    calculation.calculator_coverage_matches !== true ||
+    calculation.power_coverage_matches !== true ||
+    calculation.active_runner_count !==
+      preparation.active_runners ||
+    Date.parse(calculation.scheduled_start_utc) !==
+      Date.parse(expectedStart) ||
+    !/^[a-f0-9]{32}$/.test(
+      calculation.scoring_fingerprint,
+    ) ||
+    !/^[a-f0-9]{32}$/.test(
+      calculation.prediction_state_fingerprint,
+    ) ||
+    !Array.isArray(calculation.calculatorPredictions) ||
+    !Array.isArray(calculation.powerRatingPredictions) ||
+    calculation.calculatorPredictions.length !==
+      preparation.active_runners ||
+    calculation.powerRatingPredictions.length !==
+      preparation.active_runners
+  ) {
+    throw new Error(
+      "Manual maintenance calculation did not reconcile.",
+    );
+  }
+
+  const finalPreparation = await serviceRoleFetch(
+    "rpc/smartpunt_prepare_manual_refresh_request",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        p_race_id: raceId,
+      }),
+    },
+  );
+
+  validatePreparation(finalPreparation);
+
+  if (
+    finalPreparation.fingerprint !==
+      preparation.fingerprint ||
+    finalPreparation.active_runners !==
+      preparation.active_runners
+  ) {
+    throw new Error(
+      "Manual maintenance inputs changed during calculation.",
+    );
+  }
+
+  const finalSchedule =
+    await resolvePuntingFormRaceSchedule(
+      scheduleInput,
+    );
+
+  if (
+    finalSchedule.status !== "BEFORE_START" ||
+    finalSchedule.scheduledStartUtc !== expectedStart ||
+    Date.now() >= Date.parse(expectedStart)
+  ) {
+    throw new Error(
+      "The scheduled race start has changed or passed.",
+    );
+  }
+
+  const finalState = await serviceRoleFetch(
+    "rpc/smartpunt_read_prediction_state",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        p_race_id: raceId,
+      }),
+    },
+  );
+
+  if (
+    !finalState ||
+    finalState.status !== "READY" ||
+    Number(finalState.race_id) !== raceId ||
+    finalState.race_status !== "published" ||
+    finalState.calculator_released !== true ||
+    finalState.database_writes !== 0 ||
+    finalState.calculator_recalculations !== 0 ||
+    finalState.execution_authorised !== false ||
+    finalState.scoring_fingerprint !==
+      calculation.scoring_fingerprint ||
+    finalState.prediction_state_fingerprint !==
+      calculation.prediction_state_fingerprint ||
+    Date.now() >= Date.parse(expectedStart)
+  ) {
+    throw new Error(
+      "Prediction state changed before manual maintenance refresh.",
+    );
+  }
+
+  const result = await serviceRoleFetch(
+    "rpc/smartpunt_execute_manual_maintenance_refresh",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        p_race_id: raceId,
+        p_expected_scoring_fingerprint:
+          calculation.scoring_fingerprint,
+        p_scheduled_race_start_at:
+          expectedStart,
+        p_scoring_version:
+          calculation.scoringVersion,
+        p_calculator_payload:
+          calculation.calculatorPredictions,
+        p_power_payload:
+          calculation.powerRatingPredictions,
+        p_expected_prediction_state_fingerprint:
+          calculation.prediction_state_fingerprint,
+      }),
+    },
+  );
+
+  if (
+    !result ||
+    result.status !== "APPLIED" ||
+    Number(result.race_id) !== raceId ||
+    result.scoring_version !== calculation.scoringVersion ||
+    result.active_runners !== preparation.active_runners ||
+    result.calculator_rows !== preparation.active_runners ||
+    result.power_rows !== preparation.active_runners ||
+    result.audit_records_completed !== 1
+  ) {
+    throw new Error(
+      "Manual maintenance refresh could not be confirmed. " +
+        "Reconcile the maintenance audit before retrying.",
+    );
+  }
+
+  console.info(
+    "[SmartPunt Protected Manual Refresh]",
+    {
+      raceId,
+      auditId: expectedAuditId,
+      activeRunners: preparation.active_runners,
+      scheduledStartUtc: expectedStart,
+    },
+  );
+
+  return result;
 }
 export async function toggleRaceRunnerScratchAction(
   formData: FormData,
@@ -11483,6 +11742,25 @@ export async function toggleRaceRunnerScratchAction(
     }
 
     const scratched = scratchedRaw === "true";
+
+    const protectedMaintenance =
+      await executeProtectedManualScratching({
+        raceId: Number(runner.race_id),
+        runnerIds: [runnerId],
+        scratched,
+      });
+
+    if (protectedMaintenance !== null) {
+      revalidatePath("/current-races");
+      revalidatePath("/race-archive");
+      revalidatePath("/admin/calculator");
+      revalidatePath("/smartpunt-calculator-live-picks");
+      revalidatePath("/subscriber-dashboard");
+      revalidatePath("/admin/power-rating-race-card");
+      revalidatePath("/");
+
+      return { success: true, error: null };
+    }
 
     await assertManualMaintenanceClear(
       Number(runner.race_id),
@@ -11606,6 +11884,25 @@ export async function bulkScratchRaceRunnersAction(
       .filter(Boolean);
 
     if (!safeRunnerIds.length) {
+      return { success: true, error: null };
+    }
+
+    const protectedMaintenance =
+      await executeProtectedManualScratching({
+        raceId,
+        runnerIds: safeRunnerIds,
+        scratched: true,
+      });
+
+    if (protectedMaintenance !== null) {
+      revalidatePath("/current-races");
+      revalidatePath("/race-archive");
+      revalidatePath("/admin/calculator");
+      revalidatePath("/smartpunt-calculator-live-picks");
+      revalidatePath("/subscriber-dashboard");
+      revalidatePath("/admin/power-rating-race-card");
+      revalidatePath("/");
+
       return { success: true, error: null };
     }
 
