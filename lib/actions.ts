@@ -11893,13 +11893,21 @@ export async function bulkScratchRaceRunnersAction(
       .map((runner: any) => Number(runner.id))
       .filter(Boolean);
 
-    if (!safeRunnerIds.length) {
-      return { success: true, error: null };
-    }
-
     const scratchingContext = String(
       formData.get("scratching_context") ?? "",
     );
+
+    if (!safeRunnerIds.length) {
+      if (scratchingContext === "resulting") {
+        return {
+          success: false,
+          error:
+            "None of the submitted runners match this race.",
+        };
+      }
+
+      return { success: true, error: null };
+    }
 
     if (
       scratchingContext !== "" &&
