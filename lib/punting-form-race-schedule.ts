@@ -115,7 +115,8 @@ function normaliseStartTime(value: unknown): Date {
 }
 
 export async function resolvePuntingFormRaceSchedule(
-  input: RaceScheduleInput
+  input: RaceScheduleInput,
+  readRows: typeof v2Rows = v2Rows,
 ): Promise<RaceScheduleResult> {
   if (
     !Number.isSafeInteger(input.raceId) ||
@@ -147,7 +148,7 @@ export async function resolvePuntingFormRaceSchedule(
   const pfMeetingId = positiveId(input.pfMeetingId);
   const pfRaceId = positiveId(input.pfRaceId);
 
-  const meetings = await v2Rows("meetings", {
+  const meetings = await readRows("meetings", {
     select: "meeting_id,meeting_date",
     filters: {
       meeting_id: pfMeetingId,
@@ -171,7 +172,7 @@ export async function resolvePuntingFormRaceSchedule(
     throw new Error("V2 meeting schedule mismatch.");
   }
 
-  const races = await v2Rows("races", {
+  const races = await readRows("races", {
     select:
       "race_id,meeting_id,race_number,start_time_utc",
     filters: {
