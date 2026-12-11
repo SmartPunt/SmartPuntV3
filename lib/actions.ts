@@ -6113,42 +6113,6 @@ export async function signInAction(
  * scoring history by the race-day integrity rule in
  * calculator/scoring.ts.
  */
-export async function runControlledTransactionalRefreshAction() {
-  await requireAdmin();
-
-  if (
-    process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH !==
-      "enabled" ||
-    process.env.SMARTPUNT_V1_TRANSACTIONAL_TEST_RACE_ID !==
-      "11579"
-  ) {
-    throw new Error(
-      "Controlled transactional refresh is disabled.",
-    );
-  }
-
-  if (
-    Date.now() >=
-    Date.parse("2026-12-11T10:45:00Z")
-  ) {
-    throw new Error(
-      "Controlled transactional test has expired.",
-    );
-  }
-
-  const result =
-    await refreshReleasedCalculatorSnapshotForRace(
-      11579,
-    );
-
-  if (!result.refreshed) {
-    throw new Error(
-      `Controlled refresh refused: ${result.reason}`,
-    );
-  }
-
-  return result;
-}
 
 async function refreshReleasedCalculatorSnapshotForRace(
   raceId: number,
