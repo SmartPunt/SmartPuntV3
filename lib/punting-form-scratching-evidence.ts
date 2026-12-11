@@ -101,7 +101,8 @@ function providerDate(value: string): string {
 }
 
 export async function resolvePuntingFormScratchingEvidence(
-  input: ScratchingEvidenceInput
+  input: ScratchingEvidenceInput,
+  readRows: typeof v2Rows = v2Rows,
 ) {
   if (
     !Number.isSafeInteger(input.raceId) ||
@@ -130,13 +131,16 @@ export async function resolvePuntingFormScratchingEvidence(
   // Independently verify the warehouse race schedule.
 
   const schedule =
-    await resolvePuntingFormRaceSchedule({
-      raceId: input.raceId,
-      meetingDate: input.meetingDate,
-      raceNumber: input.raceNumber,
-      pfMeetingId,
-      pfRaceId,
-    });
+    await resolvePuntingFormRaceSchedule(
+      {
+        raceId: input.raceId,
+        meetingDate: input.meetingDate,
+        raceNumber: input.raceNumber,
+        pfMeetingId,
+        pfRaceId,
+      },
+      readRows,
+    );
 
   if (schedule.status !== "BEFORE_START") {
     throw new Error(
@@ -150,7 +154,7 @@ export async function resolvePuntingFormScratchingEvidence(
 
   // Independently verify the warehouse runner identity.
 
-  const runners = await v2Rows("runners", {
+  const runners = await readRows("runners", {
     select: "race_id,runner_id,tab_number",
     filters: {
       race_id: pfRaceId,
@@ -180,7 +184,7 @@ export async function resolvePuntingFormScratchingEvidence(
   // Retrieve only the latest scratching snapshot.
   // Never fall back to an older successful snapshot.
 
-  const snapshots = await v2Rows(
+  const snapshots = await readRows(
     "api_response_snapshots",
     {
       select: [
