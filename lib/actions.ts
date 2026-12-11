@@ -11897,6 +11897,162 @@ export async function bulkScratchRaceRunnersAction(
       return { success: true, error: null };
     }
 
+    const scratchingContext = String(
+      formData.get("scratching_context") ?? "",
+    );
+
+    if (
+      scratchingContext !== "" &&
+      scratchingContext !== "resulting"
+    ) {
+      throw new Error(
+        "Invalid scratching context.",
+      );
+    }
+
+    if (scratchingContext === "resulting") {
+      if (
+        !Number.isSafeInteger(raceId) ||
+        raceId <= 0 ||
+        uniqueRunnerIds.some(
+          (id) => !Number.isSafeInteger(id) || id <= 0,
+        ) ||
+        safeRunnerIds.length !== uniqueRunnerIds.length
+      ) {
+        throw new Error(
+          "Invalid resulting runner identities.",
+        );
+      }
+
+      const { data: race, error: raceError } =
+        await supabase
+          .from("races")
+          .select(
+            "id, meeting_id, race_number, status, abandoned_at",
+          )
+          .eq("id", raceId)
+          .single();
+
+      if (
+        raceError ||
+        !race ||
+        race.status !== "published" ||
+        race.abandoned_at
+      ) {
+        throw new Error(
+          "This race is not eligible for resulting.",
+        );
+      }
+
+      const { data: meeting, error: meetingError } =
+        await supabase
+          .from("meetings")
+          .select("id, meeting_date, abandoned_at")
+          .eq("id", race.meeting_id)
+          .single();
+
+      if (
+        meetingError ||
+        !meeting ||
+        meeting.abandoned_at
+      ) {
+        throw new Error(
+          "Resulting meeting could not be verified.",
+        );
+      }
+
+      const meetingMaps = await serviceRoleSelect(
+        `pf_meeting_map?select=pf_meeting_id` +
+          `&smartpunt_meeting_id=eq.${Number(meeting.id)}` +
+          `&limit=2`,
+      );
+
+      const raceMaps = await serviceRoleSelect(
+        `pf_race_map?select=pf_race_id,pf_meeting_id` +
+          `&smartpunt_race_id=eq.${raceId}` +
+          `&limit=2`,
+      );
+
+      if (
+        !Array.isArray(meetingMaps) ||
+        meetingMaps.length !== 1 ||
+        !Array.isArray(raceMaps) ||
+        raceMaps.length !== 1 ||
+        String(meetingMaps[0].pf_meeting_id) !==
+          String(raceMaps[0].pf_meeting_id)
+      ) {
+        throw new Error(
+          "Resulting scratchings require verified provider mappings.",
+        );
+      }
+
+      const scheduleInput = {
+        raceId,
+        meetingDate: String(meeting.meeting_date),
+        raceNumber: Number(race.race_number),
+        pfMeetingId: meetingMaps[0].pf_meeting_id,
+        pfRaceId: raceMaps[0].pf_race_id,
+      };
+
+      const schedule =
+        await resolvePuntingFormRaceSchedule(
+          scheduleInput,
+        );
+
+      if (
+        schedule.status !== "START_TIME_PASSED" ||
+        !schedule.scheduledStartUtc ||
+        !Number.isFinite(
+          Date.parse(schedule.scheduledStartUtc),
+        ) ||
+        Date.now() <
+          Date.parse(schedule.scheduledStartUtc)
+      ) {
+        throw new Error(
+          "The scheduled race start has not been verified as passed.",
+        );
+      }
+
+      const result = await serviceRoleFetch(
+        "rpc/smartpunt_scratch_resulting_nonstarters",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            p_race_id: raceId,
+            p_runner_ids: safeRunnerIds,
+            p_scheduled_start:
+              schedule.scheduledStartUtc,
+          }),
+        },
+      );
+
+      if (
+        !result ||
+        result.status !== "APPLIED" ||
+        Number(result.race_id) !== raceId ||
+        !Number.isInteger(result.changed_runners) ||
+        result.changed_runners < 0 ||
+        result.changed_runners > safeRunnerIds.length ||
+        !Number.isInteger(result.active_runners) ||
+        result.active_runners < 2 ||
+        result.calculator_recalculations !== 0
+      ) {
+        throw new Error(
+          "Unexpected resulting scratching response. Check the saved runner states before retrying.",
+        );
+      }
+
+      revalidatePath("/current-races");
+      revalidatePath("/race-archive");
+      revalidatePath("/admin/calculator");
+      revalidatePath("/smartpunt-calculator-live-picks");
+      revalidatePath("/subscriber-dashboard");
+      revalidatePath("/admin/power-rating-race-card");
+      revalidatePath("/");
+
+      return { success: true, error: null };
+    }
+
     const protectedMaintenance =
       await executeProtectedManualScratching({
         raceId,
