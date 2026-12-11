@@ -4200,9 +4200,13 @@ async function saveCalculatorPredictionsForRace(
   const meetingIsReleased =
     Boolean(snapshotMeeting.calculator_released_at);
 
+  const controlledTransactionalRaceId =
+    process.env.SMARTPUNT_V1_TRANSACTIONAL_TEST_RACE_ID;
+
   const useTransactionalManualRefresh =
     process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
       "enabled" &&
+    controlledTransactionalRaceId === String(raceId) &&
     !calculationOnly &&
     meetingIsReleased &&
     writeReason === "approved_live_refresh" &&
@@ -4226,6 +4230,10 @@ async function saveCalculatorPredictionsForRace(
       : null;
 
   let manualScheduledStartUtc: string | null = null;
+
+  let manualScheduleInput:
+    Parameters<typeof resolvePuntingFormRaceSchedule>[0]
+    | null = null;
 
   if (useTransactionalManualRefresh) {
     const meetingRows = await serviceRoleFetch(
@@ -4269,17 +4277,20 @@ async function saveCalculatorPredictionsForRace(
       );
     }
 
-    const schedule =
-      await resolvePuntingFormRaceSchedule({
-        raceId,
-        meetingDate: meetingRows[0].meeting_date,
-        raceNumber: Number(activeRace.race_number),
-        pfMeetingId:
-          meetingMapping?.pf_meeting_id ?? null,
-        pfRaceId:
-          raceMapping?.pf_race_id ?? null,
-      });
+    manualScheduleInput = {
+      raceId,
+      meetingDate: meetingRows[0].meeting_date,
+      raceNumber: Number(activeRace.race_number),
+      pfMeetingId:
+        meetingMapping?.pf_meeting_id ?? null,
+      pfRaceId:
+        raceMapping?.pf_race_id ?? null,
+    };
 
+    const schedule =
+      await resolvePuntingFormRaceSchedule(
+        manualScheduleInput,
+      );
     if (schedule.status === "START_TIME_PASSED") {
       throw new Error(
         "SmartPunt blocked a prediction refresh after the scheduled race start.",
@@ -4667,6 +4678,27 @@ function getSmartPuntTipType(runnerId: number) {
     useTransactionalManualRefresh &&
     manualScheduledStartUtc !== null
   ) {
+    if (manualScheduleInput === null) {
+      throw new Error(
+        "Missing verified manual refresh schedule.",
+      );
+    }
+
+    const finalSchedule =
+      await resolvePuntingFormRaceSchedule(
+        manualScheduleInput,
+      );
+
+    if (
+      finalSchedule.status !== "BEFORE_START" ||
+      finalSchedule.scheduledStartUtc !==
+        manualScheduledStartUtc
+    ) {
+      throw new Error(
+        "Race schedule changed during calculation. Refresh rejected.",
+      );
+    }
+
     if (
       Date.now() >=
       new Date(manualScheduledStartUtc).getTime()
