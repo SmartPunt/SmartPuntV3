@@ -6030,7 +6030,7 @@ async function assertManualMaintenanceClear(
 
   if (result.pending_maintenance) {
     throw new Error(
-      "SmartPunt has outstanding automatic maintenance for this race or meeting. Please resolve the maintenance before making manual changes.",
+      "SmartPunt has outstanding automatic or manual maintenance for this race or meeting. Please resolve the maintenance before making further changes.",
     );
   }
 }
@@ -9491,6 +9491,11 @@ export async function toggleRacePublishAction(
       };
     }
 
+    await assertManualMaintenanceClear(
+      raceId,
+      null,
+    );
+
     const payload = {
       status: nextStatus,
       published_at:
@@ -9630,6 +9635,11 @@ export async function publishMeetingRacesAction(
         error: "No draft races found for this meeting.",
       };
     }
+
+    await assertManualMaintenanceClear(
+      null,
+      meetingId,
+    );
 
     const raceIds = draftRaces.map((race) => race.id);
     const now = new Date().toISOString();
