@@ -8,6 +8,10 @@ import {
   calculateMaintenancePredictions,
 } from "@/lib/actions";
 
+import {
+  prepareAutomaticScratching,
+} from "@/lib/punting-form-scratching-identity";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -68,23 +72,50 @@ export async function POST(request: Request) {
     !body ||
     typeof body !== "object" ||
     Array.isArray(body) ||
-    Object.keys(body).length !== 2 ||
-    (
-      body.mode !== "refresh_preview" &&
-      body.mode !== "refresh_execute"
-    ) ||
-    !Number.isSafeInteger(body.raceId) ||
-    body.raceId <= 0
+    Object.keys(body).length !== 2
   ) {
     return response(
       {
         success: false,
-        error: "Invalid maintenance preview request",
+        error: "Invalid maintenance request",
       },
       400,
     );
   }
 
+  const scratchingRequest =
+    body.mode === "scratching_preview" ||
+    body.mode === "scratching_execute";
+
+  const refreshRequest =
+    body.mode === "refresh_preview" ||
+    body.mode === "refresh_execute";
+
+  if (
+    (!scratchingRequest && !refreshRequest) ||
+    (
+      scratchingRequest &&
+      (
+        !Number.isSafeInteger(body.runnerId) ||
+        body.runnerId <= 0
+      )
+    ) ||
+    (
+      refreshRequest &&
+      (
+        !Number.isSafeInteger(body.raceId) ||
+        body.raceId <= 0
+      )
+    )
+  ) {
+    return response(
+      {
+        success: false,
+        error: "Invalid maintenance request",
+      },
+      400,
+    );
+  }
   const executeRefresh =
     body.mode === "refresh_execute";
 
@@ -138,6 +169,109 @@ export async function POST(request: Request) {
       detectSessionInUrl: false,
     },
   });
+
+  if (scratchingRequest) {
+    const executeScratching =
+      body.mode === "scratching_execute";
+
+    const scratchingMode = executeScratching
+      ? "SCRATCHING_EXECUTE"
+      : "SCRATCHING_PREVIEW";
+
+    if (
+      executeScratching &&
+      process.env.SMARTPUNT_V1_MAINTENANCE_EXECUTION !==
+        "enabled"
+    ) {
+      return response(
+        {
+          success: false,
+          mode: scratchingMode,
+          error: "Maintenance execution is disabled",
+          database_writes: 0,
+          calculator_recalculations: 0,
+          execution_authorised: false,
+        },
+        503,
+      );
+    }
+
+    let executionAttempted = false;
+
+    try {
+      const prepared =
+        await prepareAutomaticScratching(
+          supabase,
+          body.runnerId,
+        );
+
+      const evidence = prepared.evidence;
+
+      if (!executeScratching) {
+        return response({
+          success: true,
+          mode: scratchingMode,
+          status: "SCRATCHING_EVIDENCE_VERIFIED",
+          runner_id: prepared.runnerId,
+          race_id: prepared.raceId,
+          already_scratched:
+            prepared.alreadyScratched,
+          refresh_expected:
+            prepared.refreshExpected,
+          pf_meeting_id: evidence.pfMeetingId,
+          pf_race_id: evidence.pfRaceId,
+          pf_runner_id: evidence.pfRunnerId,
+          evidence_snapshot_id:
+            evidence.evidenceSnapshotId,
+          evidence_collected_at:
+            evidence.evidenceCollectedAtUtc,
+          scheduled_start:
+            evidence.scheduledStartUtc,
+          database_writes: 0,
+          calculator_recalculations: 0,
+          execution_authorised: false,
+        });
+      }
+
+      // Keep permanent scratching execution blocked
+      // until refresh recovery and legacy writer
+      // protections have been installed.
+
+      return response(
+        {
+          success: false,
+          mode: scratchingMode,
+          status: "EXECUTION_NOT_ACTIVATED",
+          error:
+            "Automatic scratching activation is pending",
+          database_writes: 0,
+          calculator_recalculations: 0,
+          execution_authorised: false,
+        },
+        503,
+      );
+
+    } catch (error) {
+      console.error(
+        `[SmartPunt ${scratchingMode}]`,
+        error instanceof Error
+          ? error.message
+          : "Unknown error",
+      );
+
+      return response(
+        {
+          success: false,
+          mode: scratchingMode,
+          error:
+            "Scratching preparation failed",
+          execution_attempted: executionAttempted,
+          execution_authorised: false,
+        },
+        500,
+      );
+    }
+  }
 
   try {
     const {
