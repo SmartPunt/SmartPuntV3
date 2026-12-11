@@ -5332,6 +5332,15 @@ async function updatePowerRatingPredictionResultsForRace(
   }
 }
 async function savePowerRatingPredictionsForRace(raceId: number) {
+  if (
+    process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
+    "enabled"
+  ) {
+    throw new Error(
+      "Independent Power Rating prediction saving is disabled during transactional prediction maintenance.",
+    );
+  }
+
   const [raceRows, runnerRows] = await Promise.all([
     serviceRoleSelect(
       `races?select=id,meeting_id,race_number,race_name,distance_m&id=eq.${raceId}`,
