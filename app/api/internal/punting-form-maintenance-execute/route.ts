@@ -213,6 +213,17 @@ export async function POST(request: Request) {
       calculation.calculator_recalculations !== 1 ||
       calculation.raceId !== body.raceId ||
       calculation.scoringVersion !== "v7.4" ||
+      typeof calculation.scoring_fingerprint !== "string" ||
+      !/^[a-f0-9]{32}$/.test(
+        calculation.scoring_fingerprint,
+      ) ||
+      typeof calculation.prediction_state_fingerprint !== "string" ||
+      !/^[a-f0-9]{32}$/.test(
+        calculation.prediction_state_fingerprint,
+      ) ||
+      typeof calculation.scheduled_start_utc !== "string" ||
+      Date.parse(calculation.scheduled_start_utc) !==
+        scheduledStart ||
       calculation.calculator_coverage_matches !==
         true ||
       calculation.power_coverage_matches !== true ||
@@ -267,6 +278,37 @@ export async function POST(request: Request) {
       );
     }
 
+    const {
+      data: finalPredictionState,
+      error: finalPredictionStateError,
+    } = await supabase.rpc(
+      "smartpunt_read_prediction_state",
+      {
+        p_race_id: body.raceId,
+      },
+    );
+
+    if (
+      finalPredictionStateError ||
+      !finalPredictionState ||
+      finalPredictionState.status !== "READY" ||
+      Number(finalPredictionState.race_id) !== body.raceId ||
+      finalPredictionState.race_status !== "published" ||
+      finalPredictionState.calculator_released !== true ||
+      finalPredictionState.database_writes !== 0 ||
+      finalPredictionState.calculator_recalculations !== 0 ||
+      finalPredictionState.execution_authorised !== false ||
+      finalPredictionState.scoring_fingerprint !==
+        calculation.scoring_fingerprint ||
+      finalPredictionState.prediction_state_fingerprint !==
+        calculation.prediction_state_fingerprint ||
+      Date.now() >= scheduledStart
+    ) {
+      throw new Error(
+        "Prediction state changed before maintenance refresh",
+      );
+    }
+
     return response({
       success: true,
       mode: "REFRESH_PREVIEW",
@@ -277,6 +319,12 @@ export async function POST(request: Request) {
       audit_ids: preparation.audit_ids,
       scheduled_start: preparation.scheduled_start,
       fingerprint: preparation.fingerprint,
+      scoring_fingerprint:
+        calculation.scoring_fingerprint,
+      prediction_state_fingerprint:
+        calculation.prediction_state_fingerprint,
+      verified_scheduled_start:
+        calculation.scheduled_start_utc,
       scoring_version: calculation.scoringVersion,
       active_runners: preparation.active_runners,
       calculator_predictions:
