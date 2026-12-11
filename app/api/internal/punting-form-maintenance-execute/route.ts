@@ -32,6 +32,47 @@ function response(
   });
 }
 
+function validRecoveryAuditIds(
+  value: unknown,
+): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+      (id: unknown) =>
+        typeof id === "number" &&
+        Number.isSafeInteger(id) &&
+        id > 0,
+    ) &&
+    new Set(value).size === value.length
+  );
+}
+
+function matchingRecoveryAuditIds(
+  actual: unknown,
+  expected: unknown,
+): boolean {
+  if (
+    !validRecoveryAuditIds(actual) ||
+    !validRecoveryAuditIds(expected) ||
+    actual.length !== expected.length
+  ) {
+    return false;
+  }
+
+  const actualSorted = [...actual].sort(
+    (a, b) => a - b,
+  );
+
+  const expectedSorted = [...expected].sort(
+    (a, b) => a - b,
+  );
+
+  return actualSorted.every(
+    (id, index) => id === expectedSorted[index],
+  );
+}
+
 export async function POST(request: Request) {
   const secret =
     process.env.SMARTPUNT_V1_AUTOMATION_SECRET;
@@ -77,7 +118,13 @@ export async function POST(request: Request) {
     typeof body !== "object" ||
     Array.isArray(body) ||
     Object.keys(body).length !==
-      (body.mode === "recovery_preview" ? 1 : 2)
+      (
+        body.mode === "recovery_preview"
+          ? 1
+          : body.mode === "recovery_execute"
+            ? 7
+            : 2
+      )
   ) {
     return response(
       {
@@ -92,9 +139,13 @@ export async function POST(request: Request) {
     body.mode === "scratching_preview" ||
     body.mode === "scratching_execute";
 
+  const executeRecovery =
+    body.mode === "recovery_execute";
+
   const refreshRequest =
     body.mode === "refresh_preview" ||
-    body.mode === "refresh_execute";
+    body.mode === "refresh_execute" ||
+    executeRecovery;
 
   const recoveryRequest =
     body.mode === "recovery_preview";
@@ -138,6 +189,35 @@ export async function POST(request: Request) {
         !Number.isSafeInteger(body.raceId) ||
         body.raceId <= 0
       )
+    ) ||
+    (
+      executeRecovery &&
+      (
+        !validRecoveryAuditIds(
+          body.expectedAuditIds,
+        ) ||
+        typeof body.expectedScheduledStart !==
+          "string" ||
+        !Number.isFinite(
+          Date.parse(body.expectedScheduledStart),
+        ) ||
+        Date.parse(body.expectedScheduledStart) <=
+          Date.now() ||
+        typeof body.expectedScoringFingerprint !==
+          "string" ||
+        !/^[a-f0-9]{32}$/.test(
+          body.expectedScoringFingerprint,
+        ) ||
+        typeof body.expectedPredictionStateFingerprint !==
+          "string" ||
+        !/^[a-f0-9]{32}$/.test(
+          body.expectedPredictionStateFingerprint,
+        ) ||
+        !Number.isSafeInteger(
+          body.expectedActiveRunners,
+        ) ||
+        body.expectedActiveRunners < 2
+      )
     )
   ) {
     return response(
@@ -149,11 +229,33 @@ export async function POST(request: Request) {
     );
   }
   const executeRefresh =
-    body.mode === "refresh_execute";
+    body.mode === "refresh_execute" ||
+    executeRecovery;
 
-  const responseMode = executeRefresh
-    ? "REFRESH_EXECUTE"
-    : "REFRESH_PREVIEW";
+  const responseMode = executeRecovery
+    ? "RECOVERY_EXECUTE"
+    : executeRefresh
+      ? "REFRESH_EXECUTE"
+      : "REFRESH_PREVIEW";
+
+  if (
+    executeRecovery &&
+    process.env.SMARTPUNT_V1_RECOVERY_EXECUTION !==
+      "enabled"
+  ) {
+    return response(
+      {
+        success: false,
+        mode: responseMode,
+        status: "EXECUTION_NOT_ACTIVATED",
+        error: "Automatic recovery execution is disabled",
+        database_writes: 0,
+        calculator_recalculations: 0,
+        execution_authorised: false,
+      },
+      503,
+    );
+  }
 
   if (
     executeRefresh &&
@@ -768,6 +870,12 @@ export async function POST(request: Request) {
       preparation.status ===
       "NO_REFRESH_REQUIRED"
     ) {
+      if (executeRecovery) {
+        throw new Error(
+          "Authorised recovery operation no longer exists",
+        );
+      }
+
       return response({
         success: true,
         mode: responseMode,
@@ -802,9 +910,39 @@ export async function POST(request: Request) {
       );
     }
 
+    if (
+      !validRecoveryAuditIds(
+        preparation.audit_ids,
+      ) ||
+      preparation.audit_ids.length !==
+        preparation.pending_operations
+    ) {
+      throw new Error(
+        "Invalid preparation audit identities",
+      );
+    }
+
     const scheduledStart = Date.parse(
       preparation.scheduled_start,
     );
+
+    if (
+      executeRecovery &&
+      (
+        !matchingRecoveryAuditIds(
+          preparation.audit_ids,
+          body.expectedAuditIds,
+        ) ||
+        preparation.active_runners !==
+          body.expectedActiveRunners ||
+        scheduledStart !==
+          Date.parse(body.expectedScheduledStart)
+      )
+    ) {
+      throw new Error(
+        "Authorised recovery state has changed",
+      );
+    }
 
     if (
       !Number.isFinite(scheduledStart) ||
@@ -871,6 +1009,28 @@ export async function POST(request: Request) {
     ) {
       throw new Error(
         "Calculator payload validation failed",
+      );
+    }
+
+    if (
+      executeRecovery &&
+      (
+        calculation.scoring_fingerprint !==
+          body.expectedScoringFingerprint ||
+        calculation.prediction_state_fingerprint !==
+          body.expectedPredictionStateFingerprint ||
+        calculation.active_runner_count !==
+          body.expectedActiveRunners ||
+        Date.parse(
+          calculation.scheduled_start_utc,
+        ) !==
+          Date.parse(
+            body.expectedScheduledStart,
+          )
+      )
+    ) {
+      throw new Error(
+        "Authorised recovery calculation has changed",
       );
     }
 
@@ -945,33 +1105,45 @@ export async function POST(request: Request) {
         );
       }
 
+      const refreshArguments = {
+        p_race_id: body.raceId,
+
+        p_expected_scoring_fingerprint:
+          calculation.scoring_fingerprint,
+
+        p_scheduled_race_start_at:
+          calculation.scheduled_start_utc,
+
+        p_scoring_version:
+          calculation.scoringVersion,
+
+        p_calculator_payload:
+          calculation.calculatorPredictions,
+
+        p_power_payload:
+          calculation.powerRatingPredictions,
+
+        p_expected_prediction_state_fingerprint:
+          calculation.prediction_state_fingerprint,
+      };
+
       const {
         data: execution,
         error: executionError,
-      } = await supabase.rpc(
-        "smartpunt_execute_automatic_refresh",
-        {
-          p_race_id: body.raceId,
+      } = executeRecovery
+        ? await supabase.rpc(
+            "smartpunt_execute_automatic_recovery",
+            {
+              ...refreshArguments,
 
-          p_expected_scoring_fingerprint:
-            calculation.scoring_fingerprint,
-
-          p_scheduled_race_start_at:
-            calculation.scheduled_start_utc,
-
-          p_scoring_version:
-            calculation.scoringVersion,
-
-          p_calculator_payload:
-            calculation.calculatorPredictions,
-
-          p_power_payload:
-            calculation.powerRatingPredictions,
-
-          p_expected_prediction_state_fingerprint:
-            calculation.prediction_state_fingerprint,
-        },
-      );
+              p_expected_audit_ids:
+                body.expectedAuditIds,
+            },
+          )
+        : await supabase.rpc(
+            "smartpunt_execute_automatic_refresh",
+            refreshArguments,
+          );
 
       if (executionError || !execution) {
         throw new Error(
@@ -992,7 +1164,19 @@ export async function POST(request: Request) {
         execution.power_rating_predictions !==
           preparation.active_runners ||
         execution.audit_records_completed !==
-          preparation.pending_operations
+          preparation.pending_operations ||
+        (
+          executeRecovery &&
+          (
+            execution.recovery_verified !== true ||
+            execution.recovery_audit_count !==
+              body.expectedAuditIds.length ||
+            !matchingRecoveryAuditIds(
+              execution.completed_audit_ids,
+              body.expectedAuditIds,
+            )
+          )
+        )
       ) {
         throw new Error(
           "Automatic refresh result requires reconciliation",
@@ -1031,6 +1215,20 @@ export async function POST(request: Request) {
           execution.power_rating_predictions,
         audit_records_completed:
           execution.audit_records_completed,
+
+        ...(executeRecovery
+          ? {
+              recovery_verified:
+                execution.recovery_verified,
+
+              completed_audit_ids:
+                execution.completed_audit_ids,
+
+              recovery_audit_count:
+                execution.recovery_audit_count,
+            }
+          : {}),
+
         refreshed_at:
           execution.refreshed_at,
         calculator_recalculations: 1,
