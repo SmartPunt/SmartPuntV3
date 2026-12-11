@@ -5173,6 +5173,9 @@ export async function calculateMaintenancePredictions(
     prediction_state_fingerprint:
       predictionStateBefore.prediction_state_fingerprint,
 
+    scheduled_start_utc:
+      raceSchedule.scheduledStartUtc,
+
     ...result,
   };
 }
