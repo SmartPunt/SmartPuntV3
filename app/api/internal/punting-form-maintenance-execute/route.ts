@@ -233,23 +233,185 @@ export async function POST(request: Request) {
         });
       }
 
-      // Keep permanent scratching execution blocked
-      // until refresh recovery and legacy writer
-      // protections have been installed.
+      if (
+        process.env.SMARTPUNT_V1_SCRATCHING_EXECUTION !==
+        "enabled"
+      ) {
+        return response(
+          {
+            success: false,
+            mode: scratchingMode,
+            status: "EXECUTION_NOT_ACTIVATED",
+            error: "Automatic scratching execution is disabled",
+            database_writes: 0,
+            calculator_recalculations: 0,
+            execution_authorised: false,
+          },
+          503,
+        );
+      }
 
-      return response(
+      const scheduledStart = Date.parse(
+        evidence.scheduledStartUtc,
+      );
+
+      const evidenceCollectedAt = Date.parse(
+        evidence.evidenceCollectedAtUtc,
+      );
+
+      const now = Date.now();
+
+      if (
+        !Number.isFinite(scheduledStart) ||
+        !Number.isFinite(evidenceCollectedAt) ||
+        now >= scheduledStart ||
+        evidenceCollectedAt > now ||
+        now - evidenceCollectedAt > 60 * 60 * 1000
+      ) {
+        throw new Error(
+          "Scratching evidence eligibility expired",
+        );
+      }
+
+      executionAttempted = true;
+
+      const {
+        data: execution,
+        error: executionError,
+      } = await supabase.rpc(
+        "smartpunt_execute_maintenance_scratching",
         {
-          success: false,
+          p_smartpunt_runner_id:
+            prepared.runnerId,
+
+          p_pf_meeting_id:
+            evidence.pfMeetingId,
+
+          p_pf_race_id:
+            evidence.pfRaceId,
+
+          p_pf_runner_id:
+            evidence.pfRunnerId,
+
+          p_evidence_snapshot_id:
+            evidence.evidenceSnapshotId,
+
+          p_evidence_collected_at:
+            evidence.evidenceCollectedAtUtc,
+
+          p_scheduled_race_start_at:
+            evidence.scheduledStartUtc,
+
+          p_provider_evidence:
+            evidence.providerEvidence,
+        },
+      );
+
+      if (executionError || !execution) {
+        throw new Error(
+          executionError?.message ??
+            "Missing scratching execution result",
+        );
+      }
+
+      if (
+        execution.status === "ALREADY_APPLIED" ||
+        execution.status === "ALREADY_SCRATCHED"
+      ) {
+        if (
+          execution.database_writes !== 0 ||
+          (
+            execution.status === "ALREADY_APPLIED" &&
+            execution.operation_key !==
+              `scratching:${evidence.pfMeetingId}:${evidence.pfRaceId}:${evidence.pfRunnerId}`
+          ) ||
+          (
+            execution.status === "ALREADY_SCRATCHED" &&
+            Number(execution.smartpunt_runner_id) !==
+              prepared.runnerId
+          )
+        ) {
+          throw new Error(
+            "Unexpected existing scratching result",
+          );
+        }
+
+        return response({
+          success: true,
           mode: scratchingMode,
-          status: "EXECUTION_NOT_ACTIVATED",
-          error:
-            "Automatic scratching activation is pending",
+          status: execution.status,
+          runner_id: prepared.runnerId,
+          race_id: prepared.raceId,
+          refresh_reconciliation_required: true,
           database_writes: 0,
           calculator_recalculations: 0,
-          execution_authorised: false,
+          execution_authorised: true,
+        });
+      }
+
+      if (
+        execution.status !== "APPLIED" ||
+        Number(execution.smartpunt_runner_id) !==
+          prepared.runnerId ||
+        Number(execution.smartpunt_race_id) !==
+          prepared.raceId ||
+        !Number.isSafeInteger(
+          Number(execution.audit_id),
+        ) ||
+        Number(execution.audit_id) <= 0 ||
+        execution.operation_key !==
+          `scratching:${evidence.pfMeetingId}:${evidence.pfRaceId}:${evidence.pfRunnerId}` ||
+        execution.applied_state?.scratched !== true ||
+        !Number.isSafeInteger(
+          execution.applied_state?.active_runners,
+        ) ||
+        execution.applied_state.active_runners < 2 ||
+        !["win_only", "top_2", "top_3"].includes(
+          execution.applied_state?.place_terms,
+        ) ||
+        !["pending", "not_required"].includes(
+          execution.refresh_status,
+        ) ||
+        execution.calculator_recalculations !== 0
+      ) {
+        throw new Error(
+          "Scratching execution result requires reconciliation",
+        );
+      }
+
+      console.info(
+        "[SmartPunt Automatic Scratching]",
+        {
+          runnerId: prepared.runnerId,
+          raceId: prepared.raceId,
+          auditId: execution.audit_id,
+          evidenceSnapshotId:
+            evidence.evidenceSnapshotId,
+          refreshStatus:
+            execution.refresh_status,
+          activeRunners:
+            execution.applied_state.active_runners,
+          placeTerms:
+            execution.applied_state.place_terms,
         },
-        503,
       );
+
+      return response({
+        success: true,
+        mode: scratchingMode,
+        status: "APPLIED",
+        runner_id: prepared.runnerId,
+        race_id: prepared.raceId,
+        audit_id: execution.audit_id,
+        operation_key: execution.operation_key,
+        previous_state: execution.previous_state,
+        applied_state: execution.applied_state,
+        refresh_status: execution.refresh_status,
+        refresh_reconciliation_required:
+          execution.refresh_status === "pending",
+        calculator_recalculations: 0,
+        execution_authorised: true,
+      });
 
     } catch (error) {
       console.error(
@@ -263,10 +425,18 @@ export async function POST(request: Request) {
         {
           success: false,
           mode: scratchingMode,
-          error:
-            "Scratching preparation failed",
-          execution_attempted: executionAttempted,
-          execution_authorised: false,
+          error: executionAttempted
+            ? "Scratching execution outcome requires reconciliation before retrying"
+            : "Scratching preparation failed",
+
+          execution_attempted:
+            executionAttempted,
+
+          reconciliation_required:
+            executionAttempted,
+
+          execution_authorised:
+            executionAttempted,
         },
         500,
       );
