@@ -1494,6 +1494,33 @@ function handleScratchMissingResults(raceId: number) {
     return;
   }
 
+  const runnersWithStartingPrices =
+    runnersToScratch.filter(
+      (runner) =>
+        getRaceResultValue(
+          raceId,
+          runner.id,
+          "startingPrice",
+        ).trim() !== "",
+    );
+
+  if (runnersWithStartingPrices.length > 0) {
+    const horseNames = runnersWithStartingPrices
+      .map((runner) =>
+        findHorseName(runner.horse_id),
+      )
+      .join(", ");
+
+    setError(
+      "Cannot scratch runners with starting prices " +
+        "but missing finishing positions: " +
+        horseNames +
+        ". Please check the official results.",
+    );
+
+    return;
+  }
+
   const runnersWithResults = raceRunners.filter(
     (runner) =>
       !runner.scratched &&
