@@ -4152,9 +4152,7 @@ async function saveCalculatorPredictionsForRace(
     !calculationOnly &&
     writeReason === "approved_live_refresh" &&
     process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
-      "enabled" &&
-    process.env.SMARTPUNT_V1_TRANSACTIONAL_TEST_RACE_ID ===
-      String(raceId)
+      "enabled"
       ? await serviceRoleFetch(
           "rpc/smartpunt_read_prediction_state",
           {
@@ -4218,19 +4216,28 @@ async function saveCalculatorPredictionsForRace(
   const meetingIsReleased =
     Boolean(snapshotMeeting.calculator_released_at);
 
-  const controlledTransactionalRaceId =
-    process.env.SMARTPUNT_V1_TRANSACTIONAL_TEST_RACE_ID;
+  const transactionalManualRefreshEnabled =
+    process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
+      "enabled";
 
   const useTransactionalManualRefresh =
-    process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
-      "enabled" &&
-    controlledTransactionalRaceId === String(raceId) &&
+    transactionalManualRefreshEnabled &&
     !calculationOnly &&
     meetingIsReleased &&
-    writeReason === "approved_live_refresh" &&
-    excludeScratched &&
-    !skipPowerRatingWrite &&
-    !preserveExistingVersion;
+    writeReason === "approved_live_refresh";
+
+  if (
+    useTransactionalManualRefresh &&
+    (
+      !excludeScratched ||
+      skipPowerRatingWrite ||
+      preserveExistingVersion
+    )
+  ) {
+    throw new Error(
+      "SmartPunt blocked a live refresh that does not meet transactional saving requirements.",
+    );
+  }
 
   let manualScheduledStartUtc: string | null = null;
 
@@ -4681,9 +4688,12 @@ function getSmartPuntTipType(runnerId: number) {
     useTransactionalManualRefresh &&
     manualScheduledStartUtc !== null
   ) {
-    if (manualScheduleInput === null) {
+    if (
+      manualScheduleInput === null ||
+      manualRefreshState === null
+    ) {
       throw new Error(
-        "Missing verified manual refresh schedule.",
+        "Missing verified manual refresh schedule or prediction state.",
       );
     }
 
@@ -4777,12 +4787,23 @@ function getSmartPuntTipType(runnerId: number) {
     return;
   }
 
-  if (manualRefreshState !== null) {
+  if (useTransactionalManualRefresh) {
+    if (
+      manualScheduleInput === null ||
+      manualScheduleInput.pfMeetingId !== null ||
+      manualScheduleInput.pfRaceId !== null ||
+      manualScheduledStartUtc !== null
+    ) {
+      throw new Error(
+        "SmartPunt blocked an unsafe legacy prediction refresh fallback.",
+      );
+    }
+
     console.info(
-      "[SmartPunt Manual Refresh State]",
+      "[SmartPunt Unmapped Manual Refresh]",
       {
         raceId,
-        predictionState: manualRefreshState,
+        reason: "No Punting Form mapping",
       },
     );
   }
