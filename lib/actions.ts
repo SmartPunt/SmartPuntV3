@@ -4440,10 +4440,6 @@ const qualifiedTip = getQualifiedCalculatorTip(scoredRunners, {
     }
   }
 
-  if (!calculationOnly) {
-    await recordPredictionSnapshotSideEffects();
-  }
-
 
 function getSmartPuntTipType(runnerId: number) {
     if (!qualifiedTip || Number(qualifiedTip.runner.id) !== Number(runnerId)) {
@@ -4590,6 +4586,8 @@ function getSmartPuntTipType(runnerId: number) {
       body: JSON.stringify(powerRatingPayload),
     });
   }
+
+  await recordPredictionSnapshotSideEffects();
 }
 export async function calculateMaintenancePredictions(
   raceId: number,
