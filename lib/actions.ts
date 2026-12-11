@@ -4148,6 +4148,24 @@ async function saveCalculatorPredictionsForRace(
     return rows;
   }
 
+  const manualRefreshState =
+    !calculationOnly &&
+    writeReason === "approved_live_refresh" &&
+    process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
+      "enabled" &&
+    process.env.SMARTPUNT_V1_TRANSACTIONAL_TEST_RACE_ID ===
+      String(raceId)
+      ? await serviceRoleFetch(
+          "rpc/smartpunt_read_prediction_state",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              p_race_id: raceId,
+            }),
+          },
+        )
+      : null;
+
   const { data: activeRaceRow, error: activeRaceError } = await supabase
     .from("races")
     .select("*")
@@ -4213,21 +4231,6 @@ async function saveCalculatorPredictionsForRace(
     excludeScratched &&
     !skipPowerRatingWrite &&
     !preserveExistingVersion;
-
-  const manualRefreshState =
-    !calculationOnly &&
-    meetingIsReleased &&
-    writeReason === "approved_live_refresh"
-      ? await serviceRoleFetch(
-          "rpc/smartpunt_read_prediction_state",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              p_race_id: raceId,
-            }),
-          },
-        )
-      : null;
 
   let manualScheduledStartUtc: string | null = null;
 
