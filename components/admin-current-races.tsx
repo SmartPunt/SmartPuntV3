@@ -1482,7 +1482,11 @@ function handleScratchMissingResults(raceId: number) {
   const runnersToScratch = raceRunners.filter(
     (runner) =>
       !runner.scratched &&
-      getRaceResultValue(raceId, runner.id, "finishingPosition") === "",
+      getRaceResultValue(
+        raceId,
+        runner.id,
+        "finishingPosition",
+      ) === "",
   );
 
   if (runnersToScratch.length === 0) {
@@ -1490,22 +1494,80 @@ function handleScratchMissingResults(raceId: number) {
     return;
   }
 
+  const runnersWithResults = raceRunners.filter(
+    (runner) =>
+      !runner.scratched &&
+      getRaceResultValue(
+        raceId,
+        runner.id,
+        "finishingPosition",
+      ).trim() !== "",
+  );
+
+  const winners = runnersWithResults.filter(
+    (runner) =>
+      Number(
+        getRaceResultValue(
+          raceId,
+          runner.id,
+          "finishingPosition",
+        ),
+      ) === 1,
+  );
+
+  if (
+    runnersWithResults.length < 2 ||
+    winners.length === 0
+  ) {
+    setError(
+      "Apply and check the official race results before scratching missing runners.",
+    );
+    return;
+  }
+
+  const horseNames = runnersToScratch
+    .map(
+      (runner) =>
+        "- " + findHorseName(runner.horse_id),
+    )
+    .join("\n");
+
+  const confirmed = window.confirm(
+    `Confirm ${runnersToScratch.length} non-starters:\n\n` +
+      horseNames +
+      "\n\nOnly continue if every listed horse was officially scratched. " +
+      "A missing finishing position alone does not mean a horse was scratched.",
+  );
+
+  if (!confirmed) return;
+
   startTransition(async () => {
     const formData = new FormData();
+
     formData.set("race_id", String(raceId));
+
     formData.set(
       "runner_ids",
-      JSON.stringify(runnersToScratch.map((runner) => runner.id)),
+      JSON.stringify(
+        runnersToScratch.map((runner) => runner.id),
+      ),
     );
 
-    const result = await bulkScratchRaceRunnersAction(formData);
+    const result =
+      await bulkScratchRaceRunnersAction(formData);
 
     if (!result.success) {
-      setError(result.error || "Failed to scratch missing runners.");
+      setError(
+        result.error ||
+          "Failed to scratch missing runners.",
+      );
       return;
     }
 
-    setSuccess(`Scratched ${runnersToScratch.length} runners without applied results.`);
+    setSuccess(
+      `Scratched ${runnersToScratch.length} confirmed non-starters.`,
+    );
+
     router.refresh();
   });
 }
