@@ -11173,7 +11173,287 @@ const runnerNumberValue = runnerNumberRaw ? Number(runnerNumberRaw) : null;
     };
   }
 }
+/*
+ * SMARTPUNT PROTECTED MANUAL MAINTENANCE
+ *
+ * Shared execution helper for manual scratching,
+ * bulk scratching and runner reinstatement.
+ *
+ * This helper is deliberately disabled until
+ * the transactional recovery pathway is connected
+ * and the database permissions are approved.
+ */
+async function executeProtectedManualScratching({
+  raceId,
+  runnerIds,
+  scratched,
+}: {
+  raceId: number;
+  runnerIds: number[];
+  scratched: boolean;
+}) {
+  const profile = await requireRacingAdmin();
 
+  if (
+    process.env.SMARTPUNT_V1_MANUAL_MAINTENANCE_EXECUTION
+      !== "enabled"
+  ) {
+    throw new Error(
+      "Protected manual maintenance is disabled.",
+    );
+  }
+
+  if (
+    !Number.isSafeInteger(raceId) ||
+    raceId <= 0
+  ) {
+    throw new Error("Invalid maintenance race.");
+  }
+
+  if (
+    !Array.isArray(runnerIds) ||
+    runnerIds.length === 0 ||
+    runnerIds.some(
+      (id) =>
+        !Number.isSafeInteger(id) || id <= 0,
+    ) ||
+    new Set(runnerIds).size !== runnerIds.length
+  ) {
+    throw new Error("Invalid maintenance runners.");
+  }
+
+  if (typeof scratched !== "boolean") {
+    throw new Error("Invalid scratching status.");
+  }
+
+  if (!scratched && runnerIds.length !== 1) {
+    throw new Error(
+      "Bulk runner reinstatement is not supported.",
+    );
+  }
+
+  if (!profile?.id) {
+    throw new Error(
+      "Authenticated administrator is required.",
+    );
+  }
+
+  const supabase = await createClient();
+
+  const { data: race, error: raceError } =
+    await supabase
+      .from("races")
+      .select(
+        "id, meeting_id, race_number, status, abandoned_at",
+      )
+      .eq("id", raceId)
+      .single();
+
+  if (raceError || !race) {
+    throw new Error(
+      "Maintenance race could not be verified.",
+    );
+  }
+
+  if (
+    race.abandoned_at ||
+    !["draft", "published"].includes(race.status)
+  ) {
+    throw new Error(
+      "This race is not eligible for maintenance.",
+    );
+  }
+
+  const { data: meeting, error: meetingError } =
+    await supabase
+      .from("meetings")
+      .select("id, meeting_date, abandoned_at")
+      .eq("id", race.meeting_id)
+      .single();
+
+  if (
+    meetingError ||
+    !meeting ||
+    meeting.abandoned_at
+  ) {
+    throw new Error(
+      "Maintenance meeting could not be verified.",
+    );
+  }
+
+  const meetingMaps = await serviceRoleSelect(
+    `pf_meeting_map?select=pf_meeting_id` +
+      `&smartpunt_meeting_id=eq.${Number(meeting.id)}` +
+      `&limit=2`,
+  );
+
+  const raceMaps = await serviceRoleSelect(
+    `pf_race_map?select=pf_race_id,pf_meeting_id` +
+      `&smartpunt_race_id=eq.${raceId}` +
+      `&limit=2`,
+  );
+
+  if (
+    !Array.isArray(meetingMaps) ||
+    meetingMaps.length !== 1 ||
+    !Array.isArray(raceMaps) ||
+    raceMaps.length !== 1
+  ) {
+    throw new Error(
+      "Protected maintenance requires verified provider mappings.",
+    );
+  }
+
+  if (
+    String(meetingMaps[0].pf_meeting_id) !==
+    String(raceMaps[0].pf_meeting_id)
+  ) {
+    throw new Error(
+      "Maintenance provider mappings do not agree.",
+    );
+  }
+
+  const scheduleInput = {
+    raceId,
+    meetingDate: String(meeting.meeting_date),
+    raceNumber: Number(race.race_number),
+    pfMeetingId: meetingMaps[0].pf_meeting_id,
+    pfRaceId: raceMaps[0].pf_race_id,
+  };
+
+  const schedule =
+    await resolvePuntingFormRaceSchedule(
+      scheduleInput,
+    );
+
+  if (
+    schedule.status !== "BEFORE_START" ||
+    !schedule.scheduledStartUtc
+  ) {
+    throw new Error(
+      "The race is not verified as being before its scheduled start.",
+    );
+  }
+
+  const perthToday = new Intl.DateTimeFormat(
+    "en-CA",
+    {
+      timeZone: "Australia/Perth",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    },
+  ).format(new Date());
+
+  if (scheduleInput.meetingDate !== perthToday) {
+    throw new Error(
+      "Protected maintenance currently supports today's races only.",
+    );
+  }
+
+  const operationKey = crypto.randomUUID();
+
+  const finalSchedule =
+    await resolvePuntingFormRaceSchedule(
+      scheduleInput,
+    );
+
+  if (
+    finalSchedule.status !== "BEFORE_START" ||
+    finalSchedule.scheduledStartUtc !==
+      schedule.scheduledStartUtc ||
+    Date.now() >=
+      Date.parse(schedule.scheduledStartUtc)
+  ) {
+    throw new Error(
+      "The scheduled race start has changed or passed.",
+    );
+  }
+
+  let result: any;
+
+  try {
+    result = await serviceRoleFetch(
+      "rpc/smartpunt_execute_manual_scratching",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          p_race_id: raceId,
+          p_runner_ids: runnerIds,
+          p_scratched: scratched,
+          p_operation_key: operationKey,
+          p_requested_by: profile.id,
+          p_scheduled_start:
+            schedule.scheduledStartUtc,
+        }),
+      },
+    );
+
+    if (
+      !result ||
+      !["APPLIED", "NO_CHANGE"].includes(
+        result.status,
+      ) ||
+      Number(result.race_id) !== raceId ||
+      result.calculator_recalculations !== 0
+    ) {
+      throw new Error(
+        "Invalid manual maintenance response.",
+      );
+    }
+
+    if (result.status === "APPLIED") {
+      if (
+        result.operation_key !== operationKey ||
+        !Number.isSafeInteger(
+          Number(result.audit_id),
+        ) ||
+        Number(result.audit_id) <= 0 ||
+        !Number.isSafeInteger(
+          result.changed_runners,
+        ) ||
+        result.changed_runners < 1 ||
+        result.changed_runners >
+          runnerIds.length ||
+        !["pending", "not_required"].includes(
+          result.refresh_status,
+        )
+      ) {
+        throw new Error(
+          "Manual maintenance response did not reconcile.",
+        );
+      }
+    }
+  } catch (error) {
+    console.error(
+      "[SmartPunt Protected Manual Maintenance]",
+      {
+        raceId,
+        runnerIds,
+        operationKey,
+        error,
+      },
+    );
+
+    throw new Error(
+      "Manual maintenance could not be confirmed. " +
+        "Check the maintenance audit before retrying. " +
+        `Operation reference: ${operationKey}`,
+    );
+  }
+
+  return {
+    raceId,
+    operationKey,
+    status: result.status,
+    refreshRequired:
+      result.status === "APPLIED" &&
+      result.refresh_status === "pending",
+    scheduledStartUtc:
+      schedule.scheduledStartUtc,
+    result,
+  };
+}
 export async function toggleRaceRunnerScratchAction(
   formData: FormData,
 ): Promise<ActionResult> {
