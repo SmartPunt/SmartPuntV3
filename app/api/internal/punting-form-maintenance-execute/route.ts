@@ -72,7 +72,8 @@ export async function POST(request: Request) {
     !body ||
     typeof body !== "object" ||
     Array.isArray(body) ||
-    Object.keys(body).length !== 2
+    Object.keys(body).length !==
+      (body.mode === "recovery_preview" ? 1 : 2)
   ) {
     return response(
       {
@@ -91,8 +92,15 @@ export async function POST(request: Request) {
     body.mode === "refresh_preview" ||
     body.mode === "refresh_execute";
 
+  const recoveryRequest =
+    body.mode === "recovery_preview";
+
   if (
-    (!scratchingRequest && !refreshRequest) ||
+    (
+      !scratchingRequest &&
+      !refreshRequest &&
+      !recoveryRequest
+    ) ||
     (
       scratchingRequest &&
       (
@@ -169,6 +177,144 @@ export async function POST(request: Request) {
       detectSessionInUrl: false,
     },
   });
+
+  if (recoveryRequest) {
+    try {
+      const {
+        data: recovery,
+        error: recoveryError,
+      } = await supabase.rpc(
+        "smartpunt_list_pending_maintenance",
+      );
+
+      if (recoveryError || !recovery) {
+        throw new Error(
+          recoveryError?.message ??
+            "Missing maintenance recovery result",
+        );
+      }
+
+      if (
+        recovery.status !== "CHECKED" ||
+        !Number.isSafeInteger(recovery.race_count) ||
+        recovery.race_count < 0 ||
+        !Array.isArray(recovery.races) ||
+        recovery.races.length !== recovery.race_count ||
+        recovery.database_writes !== 0 ||
+        recovery.calculator_recalculations !== 0 ||
+        recovery.execution_authorised !== false
+      ) {
+        throw new Error(
+          "Invalid maintenance recovery result",
+        );
+      }
+
+      const seenRaceIds = new Set<number>();
+      const seenAuditIds = new Set<number>();
+
+      for (const race of recovery.races) {
+        if (
+          !race ||
+          !Number.isSafeInteger(race.race_id) ||
+          race.race_id <= 0 ||
+          seenRaceIds.has(race.race_id) ||
+          !Number.isSafeInteger(race.meeting_id) ||
+          race.meeting_id <= 0 ||
+          typeof race.meeting_date !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(
+            race.meeting_date,
+          ) ||
+          typeof race.scheduled_start !== "string" ||
+          !Number.isFinite(
+            Date.parse(race.scheduled_start),
+          ) ||
+          !Number.isSafeInteger(
+            race.outstanding_operations,
+          ) ||
+          race.outstanding_operations < 1 ||
+          !Array.isArray(race.audit_ids) ||
+          race.audit_ids.length !==
+            race.outstanding_operations ||
+          (
+            race.recovery_status !==
+              "RECOVERY_CANDIDATE" &&
+            race.recovery_status !==
+              "REVIEW_REQUIRED"
+          )
+        ) {
+          throw new Error(
+            "Invalid outstanding maintenance race",
+          );
+        }
+
+        seenRaceIds.add(race.race_id);
+
+        for (const auditId of race.audit_ids) {
+          if (
+            !Number.isSafeInteger(auditId) ||
+            auditId <= 0 ||
+            seenAuditIds.has(auditId)
+          ) {
+            throw new Error(
+              "Invalid maintenance audit identity",
+            );
+          }
+
+          seenAuditIds.add(auditId);
+        }
+      }
+
+      const recoveryCandidates =
+        recovery.races.filter(
+          (race: { recovery_status: string }) =>
+            race.recovery_status ===
+            "RECOVERY_CANDIDATE",
+        );
+
+      const reviewRequired =
+        recovery.races.filter(
+          (race: { recovery_status: string }) =>
+            race.recovery_status ===
+            "REVIEW_REQUIRED",
+        );
+
+      return response({
+        success: true,
+        mode: "RECOVERY_PREVIEW",
+        status: "CHECKED",
+        retrieved_at: recovery.retrieved_at,
+        race_count: recovery.race_count,
+        recovery_candidate_count:
+          recoveryCandidates.length,
+        review_required_count:
+          reviewRequired.length,
+        recovery_candidates: recoveryCandidates,
+        review_required: reviewRequired,
+        database_writes: 0,
+        calculator_recalculations: 0,
+        execution_authorised: false,
+      });
+    } catch (error) {
+      console.error(
+        "[SmartPunt Maintenance Recovery]",
+        error instanceof Error
+          ? error.message
+          : "Unknown error",
+      );
+
+      return response(
+        {
+          success: false,
+          mode: "RECOVERY_PREVIEW",
+          error: "Maintenance recovery discovery failed",
+          database_writes: 0,
+          calculator_recalculations: 0,
+          execution_authorised: false,
+        },
+        500,
+      );
+    }
+  }
 
   if (scratchingRequest) {
     const executeScratching =
