@@ -69,7 +69,10 @@ export async function POST(request: Request) {
     typeof body !== "object" ||
     Array.isArray(body) ||
     Object.keys(body).length !== 2 ||
-    body.mode !== "refresh_preview" ||
+    (
+      body.mode !== "refresh_preview" &&
+      body.mode !== "refresh_execute"
+    ) ||
     !Number.isSafeInteger(body.raceId) ||
     body.raceId <= 0
   ) {
@@ -79,6 +82,31 @@ export async function POST(request: Request) {
         error: "Invalid maintenance preview request",
       },
       400,
+    );
+  }
+
+  const executeRefresh =
+    body.mode === "refresh_execute";
+
+  const responseMode = executeRefresh
+    ? "REFRESH_EXECUTE"
+    : "REFRESH_PREVIEW";
+
+  if (
+    executeRefresh &&
+    process.env.SMARTPUNT_V1_MAINTENANCE_EXECUTION !==
+      "enabled"
+  ) {
+    return response(
+      {
+        success: false,
+        mode: responseMode,
+        error: "Maintenance execution is disabled",
+        database_writes: 0,
+        calculator_recalculations: 0,
+        execution_authorised: false,
+      },
+      503,
     );
   }
 
@@ -141,7 +169,7 @@ export async function POST(request: Request) {
     ) {
       return response({
         success: true,
-        mode: "REFRESH_PREVIEW",
+        mode: responseMode,
         status: "NO_REFRESH_REQUIRED",
         race_id: body.raceId,
         pending_operations: 0,
@@ -309,6 +337,106 @@ export async function POST(request: Request) {
       );
     }
 
+    if (executeRefresh) {
+      if (Date.now() >= scheduledStart) {
+        throw new Error(
+          "Race started before automatic refresh",
+        );
+      }
+
+      const {
+        data: execution,
+        error: executionError,
+      } = await supabase.rpc(
+        "smartpunt_execute_automatic_refresh",
+        {
+          p_race_id: body.raceId,
+
+          p_expected_scoring_fingerprint:
+            calculation.scoring_fingerprint,
+
+          p_scheduled_race_start_at:
+            calculation.scheduled_start_utc,
+
+          p_scoring_version:
+            calculation.scoringVersion,
+
+          p_calculator_payload:
+            calculation.calculatorPredictions,
+
+          p_power_payload:
+            calculation.powerRatingPredictions,
+
+          p_expected_prediction_state_fingerprint:
+            calculation.prediction_state_fingerprint,
+        },
+      );
+
+      if (executionError || !execution) {
+        throw new Error(
+          executionError?.message ??
+            "Missing automatic refresh result",
+        );
+      }
+
+      if (
+        execution.status !== "APPLIED" ||
+        Number(execution.race_id) !== body.raceId ||
+        execution.scoring_version !==
+          calculation.scoringVersion ||
+        execution.active_runners !==
+          preparation.active_runners ||
+        execution.calculator_predictions !==
+          preparation.active_runners ||
+        execution.power_rating_predictions !==
+          preparation.active_runners ||
+        execution.audit_records_completed !==
+          preparation.pending_operations
+      ) {
+        throw new Error(
+          "Automatic refresh result requires reconciliation",
+        );
+      }
+
+      console.info(
+        "[SmartPunt Automatic Maintenance Refresh]",
+        {
+          raceId: body.raceId,
+          activeRunners:
+            execution.active_runners,
+          calculatorPredictions:
+            execution.calculator_predictions,
+          powerPredictions:
+            execution.power_rating_predictions,
+          auditRecordsCompleted:
+            execution.audit_records_completed,
+          refreshedAt:
+            execution.refreshed_at,
+        },
+      );
+
+      return response({
+        success: true,
+        mode: responseMode,
+        status: "APPLIED",
+        race_id: body.raceId,
+        scoring_version:
+          execution.scoring_version,
+        active_runners:
+          execution.active_runners,
+        calculator_predictions:
+          execution.calculator_predictions,
+        power_predictions:
+          execution.power_rating_predictions,
+        audit_records_completed:
+          execution.audit_records_completed,
+        refreshed_at:
+          execution.refreshed_at,
+        calculator_recalculations: 1,
+        execution_authorised: true,
+      });
+    }
+
     return response({
       success: true,
       mode: "REFRESH_PREVIEW",
@@ -339,7 +467,7 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error(
-      "Maintenance execution preview failed",
+      `Maintenance ${responseMode} failed`,
       error instanceof Error
         ? error.message
         : "Unknown error",
@@ -348,8 +476,11 @@ export async function POST(request: Request) {
     return response(
       {
         success: false,
-        error: "Maintenance execution preview failed",
-        execution_authorised: false,
+        mode: responseMode,
+        error: executeRefresh
+          ? "Automatic refresh failed; reconcile maintenance state before retrying"
+          : "Maintenance execution preview failed",
+        execution_authorised: executeRefresh,
       },
       500,
     );
