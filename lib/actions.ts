@@ -11691,8 +11691,8 @@ async function refreshProtectedManualMaintenance(
     Number(result.race_id) !== raceId ||
     result.scoring_version !== calculation.scoringVersion ||
     result.active_runners !== preparation.active_runners ||
-    result.calculator_rows !== preparation.active_runners ||
-    result.power_rows !== preparation.active_runners ||
+    result.calculator_predictions !== preparation.active_runners ||
+    result.power_rating_predictions !== preparation.active_runners ||
     result.audit_records_completed !== 1
   ) {
     throw new Error(
