@@ -4,6 +4,9 @@ import { saturdayCandidates } from "@/lib/saturday-settlement-data";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/auth";
+import {
+  resolvePuntingFormRaceSchedule,
+} from "@/lib/punting-form-race-schedule";
 import { redirect } from "next/navigation";
 import {
   findVaultLiveMatches,
@@ -4656,7 +4659,7 @@ export async function calculateMaintenancePredictions(
 
   const { data: race, error: raceError } = await supabase
     .from("races")
-    .select("id, meeting_id, status, abandoned_at")
+    .select("id, meeting_id, race_number, status, abandoned_at")
     .eq("id", raceId)
     .single();
 
@@ -4687,6 +4690,74 @@ export async function calculateMaintenancePredictions(
   ) {
     throw new Error("Meeting is not eligible for calculation testing.");
   }
+
+  const {
+    data: meetingMapping,
+    error: meetingMappingError,
+  } = await supabase
+    .from("pf_meeting_map")
+    .select("pf_meeting_id, smartpunt_meeting_id")
+    .eq("smartpunt_meeting_id", race.meeting_id)
+    .maybeSingle();
+
+  const {
+    data: raceMapping,
+    error: raceMappingError,
+  } = await supabase
+    .from("pf_race_map")
+    .select(
+      "pf_race_id, pf_meeting_id, smartpunt_race_id",
+    )
+    .eq("smartpunt_race_id", raceId)
+    .maybeSingle();
+
+  if (meetingMappingError || raceMappingError) {
+    throw new Error(
+      "Unable to verify Punting Form race mappings.",
+    );
+  }
+
+  if (
+    raceMapping &&
+    (
+      !meetingMapping ||
+      String(raceMapping.pf_meeting_id) !==
+        String(meetingMapping.pf_meeting_id)
+    )
+  ) {
+    throw new Error(
+      "Punting Form meeting and race mappings disagree.",
+    );
+  }
+
+  const raceSchedule =
+    await resolvePuntingFormRaceSchedule({
+      raceId,
+      meetingDate: meeting.meeting_date,
+      raceNumber: Number(race.race_number),
+      pfMeetingId:
+        meetingMapping?.pf_meeting_id ?? null,
+      pfRaceId:
+        raceMapping?.pf_race_id ?? null,
+    });
+
+  if (raceSchedule.status !== "BEFORE_START") {
+    throw new Error(
+      "Maintenance calculation requires a mapped race before its scheduled start.",
+    );
+  }
+
+  console.info(
+    "[SmartPunt Maintenance Schedule]",
+    {
+      raceId,
+      pfMeetingId: raceSchedule.pfMeetingId,
+      pfRaceId: raceSchedule.pfRaceId,
+      scheduledStartUtc:
+        raceSchedule.scheduledStartUtc,
+      status: raceSchedule.status,
+    },
+  );
 
   const { data: runners, error: runnerError } =
     await supabase
