@@ -4200,6 +4200,16 @@ async function saveCalculatorPredictionsForRace(
   const meetingIsReleased =
     Boolean(snapshotMeeting.calculator_released_at);
 
+  const useTransactionalManualRefresh =
+    process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
+      "enabled" &&
+    !calculationOnly &&
+    meetingIsReleased &&
+    writeReason === "approved_live_refresh" &&
+    excludeScratched &&
+    !skipPowerRatingWrite &&
+    !preserveExistingVersion;
+
   const manualRefreshState =
     !calculationOnly &&
     meetingIsReleased &&
@@ -4214,6 +4224,95 @@ async function saveCalculatorPredictionsForRace(
           },
         )
       : null;
+
+  let manualScheduledStartUtc: string | null = null;
+
+  if (useTransactionalManualRefresh) {
+    const meetingRows = await serviceRoleFetch(
+      `meetings?id=eq.${Number(activeRace.meeting_id)}&select=id,meeting_date`,
+    );
+
+    const meetingMappings = await serviceRoleFetch(
+      `pf_meeting_map?smartpunt_meeting_id=eq.${Number(activeRace.meeting_id)}&select=pf_meeting_id,smartpunt_meeting_id`,
+    );
+
+    const raceMappings = await serviceRoleFetch(
+      `pf_race_map?smartpunt_race_id=eq.${raceId}&select=pf_race_id,pf_meeting_id,smartpunt_race_id`,
+    );
+
+    if (
+      !Array.isArray(meetingRows) ||
+      meetingRows.length !== 1 ||
+      !Array.isArray(meetingMappings) ||
+      meetingMappings.length > 1 ||
+      !Array.isArray(raceMappings) ||
+      raceMappings.length > 1
+    ) {
+      throw new Error(
+        "Unable to verify manual refresh race identity.",
+      );
+    }
+
+    const meetingMapping = meetingMappings[0] ?? null;
+    const raceMapping = raceMappings[0] ?? null;
+
+    if (
+      raceMapping &&
+      (
+        !meetingMapping ||
+        String(raceMapping.pf_meeting_id) !==
+          String(meetingMapping.pf_meeting_id)
+      )
+    ) {
+      throw new Error(
+        "Manual refresh Punting Form mappings disagree.",
+      );
+    }
+
+    const schedule =
+      await resolvePuntingFormRaceSchedule({
+        raceId,
+        meetingDate: meetingRows[0].meeting_date,
+        raceNumber: Number(activeRace.race_number),
+        pfMeetingId:
+          meetingMapping?.pf_meeting_id ?? null,
+        pfRaceId:
+          raceMapping?.pf_race_id ?? null,
+      });
+
+    if (schedule.status === "START_TIME_PASSED") {
+      throw new Error(
+        "SmartPunt blocked a prediction refresh after the scheduled race start.",
+      );
+    }
+
+    if (schedule.status === "BEFORE_START") {
+      if (
+        !manualRefreshState ||
+        manualRefreshState.status !== "READY" ||
+        Number(manualRefreshState.race_id) !== raceId ||
+        manualRefreshState.race_status !== "published" ||
+        manualRefreshState.meeting_date !==
+          meetingRows[0].meeting_date ||
+        manualRefreshState.calculator_released !== true ||
+        !/^[a-f0-9]{32}$/.test(
+          String(manualRefreshState.scoring_fingerprint),
+        ) ||
+        !/^[a-f0-9]{32}$/.test(
+          String(
+            manualRefreshState.prediction_state_fingerprint,
+          ),
+        )
+      ) {
+        throw new Error(
+          "Invalid manual refresh prediction state.",
+        );
+      }
+
+      manualScheduledStartUtc =
+        schedule.scheduledStartUtc;
+    }
+  }
 
   if (
     meetingIsReleased &&
@@ -4562,6 +4661,85 @@ function getSmartPuntTipType(runnerId: number) {
       calculatorPredictions: payload,
       powerRatingPredictions: powerRatingPayload,
     };
+  }
+
+  if (
+    useTransactionalManualRefresh &&
+    manualScheduledStartUtc !== null
+  ) {
+    if (
+      Date.now() >=
+      new Date(manualScheduledStartUtc).getTime()
+    ) {
+      throw new Error(
+        "Race start reached before prediction saving.",
+      );
+    }
+
+    const saveResult = await serviceRoleFetch(
+      "rpc/smartpunt_save_shared_predictions",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          p_race_id: raceId,
+
+          p_expected_fingerprint:
+            manualRefreshState.scoring_fingerprint,
+
+          p_scheduled_start:
+            manualScheduledStartUtc,
+
+          p_scoring_version:
+            SMARTPUNT_SCORING_VERSION,
+
+          p_calculator_predictions:
+            payload,
+
+          p_power_predictions:
+            powerRatingPayload,
+
+          p_refresh_mode:
+            "manual_refresh",
+
+          p_expected_prediction_state:
+            manualRefreshState.prediction_state_fingerprint,
+        }),
+      },
+    );
+
+    if (
+      !saveResult ||
+      saveResult.status !== "APPLIED" ||
+      Number(saveResult.race_id) !== raceId ||
+      saveResult.scoring_version !==
+        SMARTPUNT_SCORING_VERSION ||
+      Number(saveResult.calculator_predictions) !==
+        payload.length ||
+      Number(saveResult.power_rating_predictions) !==
+        powerRatingPayload.length ||
+      Number(saveResult.audit_records_completed) !== 0
+    ) {
+      throw new Error(
+        "Unexpected transactional prediction saving response.",
+      );
+    }
+
+    console.info(
+      "[SmartPunt Transactional Manual Refresh]",
+      {
+        raceId,
+        calculatorPredictions:
+          saveResult.calculator_predictions,
+        powerPredictions:
+          saveResult.power_rating_predictions,
+        refreshedAt:
+          saveResult.refreshed_at,
+      },
+    );
+
+    await recordPredictionSnapshotSideEffects();
+
+    return;
   }
 
   if (manualRefreshState !== null) {
