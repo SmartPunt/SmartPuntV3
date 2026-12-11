@@ -12,6 +12,10 @@ import {
   prepareAutomaticScratching,
 } from "@/lib/punting-form-scratching-identity";
 
+import {
+  prepareAutomaticScratchingBatch,
+} from "@/lib/punting-form-scratching-batch";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -95,11 +99,31 @@ export async function POST(request: Request) {
   const recoveryRequest =
     body.mode === "recovery_preview";
 
+  const batchScratchingRequest =
+    body.mode === "scratching_batch_preview";
+
   if (
     (
       !scratchingRequest &&
       !refreshRequest &&
-      !recoveryRequest
+      !recoveryRequest &&
+      !batchScratchingRequest
+    ) ||
+    (
+      batchScratchingRequest &&
+      (
+        !Array.isArray(body.runnerIds) ||
+        body.runnerIds.length < 1 ||
+        body.runnerIds.length > 25 ||
+        body.runnerIds.some(
+          (id: unknown) =>
+            typeof id !== "number" ||
+            !Number.isSafeInteger(id) ||
+            id <= 0
+        ) ||
+        new Set(body.runnerIds).size !==
+          body.runnerIds.length
+      )
     ) ||
     (
       scratchingRequest &&
@@ -177,6 +201,133 @@ export async function POST(request: Request) {
       detectSessionInUrl: false,
     },
   });
+
+  if (batchScratchingRequest) {
+    const startedAt = Date.now();
+
+    try {
+      const batch =
+        await prepareAutomaticScratchingBatch(
+          supabase,
+          body.runnerIds,
+        );
+
+      if (
+        batch.requestedCount !==
+          body.runnerIds.length ||
+        batch.successfulCount !==
+          batch.previews.length ||
+        batch.failedCount !==
+          batch.failures.length ||
+        batch.successfulCount +
+          batch.failedCount !==
+          batch.requestedCount ||
+        batch.databaseWrites !== 0 ||
+        batch.calculatorRecalculations !== 0 ||
+        batch.executionAuthorised !== false
+      ) {
+        throw new Error(
+          "Invalid batch preview result",
+        );
+      }
+
+      const requestedIds =
+        new Set<number>(body.runnerIds);
+
+      const returnedIds = new Set<number>();
+
+      for (const item of [
+        ...batch.previews,
+        ...batch.failures,
+      ]) {
+        if (
+          !requestedIds.has(item.runnerId) ||
+          returnedIds.has(item.runnerId)
+        ) {
+          throw new Error(
+            "Batch runner identity mismatch",
+          );
+        }
+
+        returnedIds.add(item.runnerId);
+      }
+
+      if (
+        returnedIds.size !== requestedIds.size
+      ) {
+        throw new Error(
+          "Incomplete batch runner coverage",
+        );
+      }
+
+      const durationMs =
+        Date.now() - startedAt;
+
+      console.info(
+        "[SmartPunt Batch Scratching Preview]",
+        {
+          requested: batch.requestedCount,
+          successful: batch.successfulCount,
+          failed: batch.failedCount,
+          durationMs,
+        },
+      );
+
+      return response({
+        success: true,
+        mode: "SCRATCHING_BATCH_PREVIEW",
+
+        status:
+          batch.failedCount === 0
+            ? "PREVIEW_COMPLETE"
+            : "REVIEW_REQUIRED",
+
+        requested_count:
+          batch.requestedCount,
+
+        successful_count:
+          batch.successfulCount,
+
+        failed_count:
+          batch.failedCount,
+
+        previews: batch.previews,
+        failures: batch.failures,
+
+        duration_ms: durationMs,
+
+        database_writes: 0,
+        calculator_recalculations: 0,
+        execution_authorised: false,
+      });
+
+    } catch (error) {
+      console.error(
+        "[SmartPunt Batch Scratching Preview Failed]",
+        {
+          durationMs:
+            Date.now() - startedAt,
+
+          error:
+            error instanceof Error
+              ? error.message
+              : "Unknown batch preview error",
+        },
+      );
+
+      return response(
+        {
+          success: false,
+          mode: "SCRATCHING_BATCH_PREVIEW",
+          error: "Batch scratching preview failed",
+          database_writes: 0,
+          calculator_recalculations: 0,
+          execution_authorised: false,
+        },
+        500,
+      );
+    }
+  }
 
   if (recoveryRequest) {
     try {
