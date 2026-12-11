@@ -5999,6 +5999,42 @@ export async function signInAction(
  * calculator/scoring.ts.
  */
 
+async function assertManualMaintenanceClear(
+  raceId: number | null,
+  meetingId: number | null,
+) {
+  const result = await serviceRoleFetch(
+    "rpc/smartpunt_check_manual_maintenance",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        p_race_id: raceId,
+        p_meeting_id: meetingId,
+      }),
+    },
+  );
+
+  if (
+    !result ||
+    result.status !== "CHECKED" ||
+    result.race_id !== raceId ||
+    result.meeting_id !== meetingId ||
+    typeof result.pending_maintenance !== "boolean" ||
+    result.database_writes !== 0 ||
+    result.calculator_recalculations !== 0
+  ) {
+    throw new Error(
+      "SmartPunt could not verify the current maintenance state. No manual changes have been saved.",
+    );
+  }
+
+  if (result.pending_maintenance) {
+    throw new Error(
+      "SmartPunt has outstanding automatic maintenance for this race or meeting. Please resolve the maintenance before making manual changes.",
+    );
+  }
+}
+
 async function refreshReleasedCalculatorSnapshotForRace(
   raceId: number,
 ) {
@@ -6150,6 +6186,23 @@ export async function updateMeetingConditionAction(formData: FormData) {
 
   const conditionChanged =
     previousCondition !== nextCondition;
+
+  if (conditionChanged) {
+    try {
+      await assertManualMaintenanceClear(
+        null,
+        meetingId,
+      );
+    } catch (maintenanceError) {
+      return {
+        success: false,
+        error:
+          maintenanceError instanceof Error
+            ? maintenanceError.message
+            : "Unable to verify SmartPunt maintenance state.",
+      };
+    }
+  }
 
   const { error } = await supabase
     .from("meetings")
@@ -11151,6 +11204,11 @@ export async function toggleRaceRunnerScratchAction(
 
     const scratched = scratchedRaw === "true";
 
+    await assertManualMaintenanceClear(
+      Number(runner.race_id),
+      null,
+    );
+
     const { error } = await supabase
       .from("race_runners")
       .update({
@@ -11270,6 +11328,11 @@ export async function bulkScratchRaceRunnersAction(
     if (!safeRunnerIds.length) {
       return { success: true, error: null };
     }
+
+    await assertManualMaintenanceClear(
+      raceId,
+      null,
+    );
 
     const { error } = await supabase
       .from("race_runners")
