@@ -1547,6 +1547,11 @@ function handleScratchMissingResults(raceId: number) {
     formData.set("race_id", String(raceId));
 
     formData.set(
+      "scratching_context",
+      "resulting",
+    );
+
+    formData.set(
       "runner_ids",
       JSON.stringify(
         runnersToScratch.map((runner) => runner.id),
