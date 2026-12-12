@@ -6415,10 +6415,10 @@ export async function updateMeetingConditionAction(formData: FormData) {
           );
 
         if (
-          ![
-            "BEFORE_START",
-            "START_TIME_PASSED",
-          ].includes(schedule.status) ||
+          (
+            schedule.status !== "BEFORE_START" &&
+            schedule.status !== "START_TIME_PASSED"
+          ) ||
           !schedule.scheduledStartUtc ||
           !Number.isFinite(
             Date.parse(schedule.scheduledStartUtc),
