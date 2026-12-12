@@ -9974,9 +9974,16 @@ export async function toggleRacePublishAction(
 
       try {
         if (linkedMeeting?.calculator_released_at) {
-          await refreshReleasedCalculatorSnapshotForRace(
-            raceId,
-          );
+          const refreshResult =
+            await refreshReleasedCalculatorSnapshotForRace(
+              raceId,
+            );
+
+          if (!refreshResult.refreshed) {
+            throw new Error(
+              `Calculator snapshot refresh was not completed: ${refreshResult.reason}`,
+            );
+          }
         } else {
           await saveCalculatorPredictionsForRace(
             raceId,
@@ -10085,13 +10092,82 @@ export async function publishMeetingRacesAction(
       return { success: false, error: updateError.message };
     }
 
-    await Promise.allSettled(
-      raceIds.map((raceId) =>
-        saveCalculatorPredictionsForRace(raceId, {
-          writeReason: "initial_publish",
-        }),
-      ),
+    const snapshotResults = await Promise.allSettled(
+      raceIds.map(async (raceId) => {
+        const {
+          data: meeting,
+          error: meetingError,
+        } = await supabase
+          .from("meetings")
+          .select("id, calculator_released_at")
+          .eq("id", meetingId)
+          .single();
+
+        if (meetingError || !meeting) {
+          throw new Error(
+            meetingError?.message ||
+              "Meeting release status could not be verified.",
+          );
+        }
+
+        if (meeting.calculator_released_at) {
+          const refreshResult =
+            await refreshReleasedCalculatorSnapshotForRace(
+              raceId,
+            );
+
+          if (!refreshResult.refreshed) {
+            throw new Error(
+              `Calculator snapshot refresh was not completed: ${refreshResult.reason}`,
+            );
+          }
+        } else {
+          await saveCalculatorPredictionsForRace(
+            raceId,
+            {
+              writeReason: "initial_publish",
+            },
+          );
+        }
+      }),
     );
+
+    const failedRaceIds: number[] = [];
+
+    snapshotResults.forEach((result, index) => {
+      if (result.status === "rejected") {
+        failedRaceIds.push(Number(raceIds[index]));
+
+        console.error(
+          "[SmartPunt Meeting Publish Snapshot Failed]",
+          {
+            meetingId,
+            raceId: raceIds[index],
+            error: result.reason,
+          },
+        );
+      }
+    });
+
+    revalidatePath("/admin/race-builder");
+    revalidatePath("/current-races");
+    revalidatePath("/race-archive");
+    revalidatePath("/admin/calculator");
+    revalidatePath(
+      "/smartpunt-calculator-live-picks",
+    );
+    revalidatePath("/subscriber-dashboard");
+    revalidatePath("/");
+
+    if (failedRaceIds.length > 0) {
+      return {
+        success: false,
+        error:
+          `The races were published, but ${failedRaceIds.length} Calculator snapshot(s) failed. ` +
+          `Race IDs: ${failedRaceIds.join(", ")}. ` +
+          "Do not result these races until their predictions have been repaired.",
+      };
+    }
 
     return { success: true, error: null };
   } catch (error) {
