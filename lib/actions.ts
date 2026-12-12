@@ -11848,7 +11848,7 @@ export async function bulkScratchRaceRunnersAction(
   formData: FormData,
 ): Promise<ActionResult> {
   try {
-    await requireRacingAdmin();
+    const profile = await requireRacingAdmin();
     const supabase = await createClient();
 
     const raceId = Number(formData.get("race_id"));
@@ -12030,20 +12030,52 @@ export async function bulkScratchRaceRunnersAction(
             p_runner_ids: safeRunnerIds,
             p_scheduled_start:
               schedule.scheduledStartUtc,
+            p_administrator_id: profile.id,
           }),
         },
       );
 
       if (
         !result ||
-        result.status !== "APPLIED" ||
+        !["APPLIED", "NO_CHANGE"].includes(
+          result.status,
+        ) ||
         Number(result.race_id) !== raceId ||
         !Number.isInteger(result.changed_runners) ||
         result.changed_runners < 0 ||
         result.changed_runners > safeRunnerIds.length ||
         !Number.isInteger(result.active_runners) ||
         result.active_runners < 2 ||
-        result.calculator_recalculations !== 0
+        !["win_only", "top_2", "top_3"].includes(
+          result.place_terms,
+        ) ||
+        !Array.isArray(result.changed_runner_ids) ||
+        result.changed_runner_ids.length !==
+          result.changed_runners ||
+        result.changed_runner_ids.some(
+          (id: unknown) =>
+            typeof id !== "number" ||
+            !Number.isSafeInteger(id) ||
+            !safeRunnerIds.includes(id),
+        ) ||
+        new Set(result.changed_runner_ids).size !==
+          result.changed_runner_ids.length ||
+        result.calculator_recalculations !== 0 ||
+        (
+          result.status === "APPLIED" &&
+          (
+            result.changed_runners < 1 ||
+            !Number.isSafeInteger(result.audit_id) ||
+            result.audit_id <= 0
+          )
+        ) ||
+        (
+          result.status === "NO_CHANGE" &&
+          (
+            result.changed_runners !== 0 ||
+            result.audit_id !== null
+          )
+        )
       ) {
         throw new Error(
           "Unexpected resulting scratching response. Check the saved runner states before retrying.",
