@@ -6131,6 +6131,8 @@ async function refreshReleasedCalculatorSnapshotForRace(
 }
 
 export async function updateMeetingConditionAction(formData: FormData) {
+  const profile = await requireRacingAdmin();
+
   const meetingId = Number(
     formData.get("meeting_id"),
   );
@@ -6159,7 +6161,7 @@ export async function updateMeetingConditionAction(formData: FormData) {
   } = await supabase
     .from("meetings")
     .select(
-      "id, track_condition, calculator_released_at",
+      "id, meeting_date, track_condition, calculator_released_at, abandoned_at",
     )
     .eq("id", meetingId)
     .maybeSingle();
@@ -6187,104 +6189,530 @@ export async function updateMeetingConditionAction(formData: FormData) {
   const conditionChanged =
     previousCondition !== nextCondition;
 
-  if (conditionChanged) {
-    try {
-      await assertManualMaintenanceClear(
-        null,
-        meetingId,
-      );
-    } catch (maintenanceError) {
-      return {
-        success: false,
-        error:
-          maintenanceError instanceof Error
-            ? maintenanceError.message
-            : "Unable to verify SmartPunt maintenance state.",
-      };
-    }
-  }
-
-  const { error } = await supabase
-    .from("meetings")
-    .update({
-      track_condition:
-        nextCondition || null,
-      updated_at:
-        new Date().toISOString(),
-    })
-    .eq("id", meetingId);
-
-  if (error) {
+  if (!conditionChanged) {
     return {
-      success: false,
-      error: error.message,
+      success: true,
+      error: null,
     };
   }
 
-  /*
-   * SMARTPUNT APPROVED LIVE REFRESH
-   *
-   * Once Start Race Day has released the meeting,
-   * a genuine track-condition change is allowed to
-   * regenerate the stored Calculator prediction for
-   * remaining open races.
-   *
-   * Same-day race results remain excluded from scoring.
-   */
   if (
-    conditionChanged &&
-    existingMeeting.calculator_released_at
+    !Number.isSafeInteger(meetingId) ||
+    meetingId <= 0 ||
+    !["Good", "Soft", "Heavy", "Synthetic"].includes(
+      nextCondition,
+    )
   ) {
-    const {
-      data: openRaces,
-      error: openRacesError,
-    } = await supabase
-      .from("races")
-      .select(
-        "id, race_number",
-      )
-      .eq("meeting_id", meetingId)
-      .eq("status", "published")
-      .order("race_number", {
-        ascending: true,
-      });
-
-    if (openRacesError) {
-      return {
-        success: false,
-        error: openRacesError.message,
-      };
-    }
-
-    for (const race of openRaces || []) {
-      try {
-        await refreshReleasedCalculatorSnapshotForRace(
-          Number(race.id),
-        );
-      } catch (snapshotError) {
-        console.error(
-          "Track-condition Calculator snapshot refresh failed:",
-          {
-            meetingId,
-            raceId: Number(race.id),
-            raceNumber:
-              Number(race.race_number || 0),
-            previousCondition,
-            nextCondition,
-            error: snapshotError,
-          },
-        );
-
-        return {
-          success: false,
-          error:
-            `Track condition was updated, but SmartPunt could not refresh ` +
-            `the Calculator snapshot for R${race.race_number}.`,
-        };
-      }
-    }
+    return {
+      success: false,
+      error: "Invalid meeting or track condition.",
+    };
   }
 
+  if (existingMeeting.abandoned_at) {
+    return {
+      success: false,
+      error: "This meeting has been abandoned.",
+    };
+  }
+
+  const todayPerth = new Intl.DateTimeFormat(
+    "sv-SE",
+    {
+      timeZone: "Australia/Perth",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    },
+  ).format(new Date());
+
+  const meetingDate = String(
+    existingMeeting.meeting_date,
+  );
+
+  if (meetingDate < todayPerth) {
+    return {
+      success: false,
+      error:
+        "Historical meeting conditions cannot be changed through live maintenance.",
+    };
+  }
+
+  let conditionApplied = false;
+  let conditionRequestSubmitted = false;
+
+  try {
+    await assertManualMaintenanceClear(
+      null,
+      meetingId,
+    );
+
+    /*
+     * Future unreleased meetings do not require
+     * live prediction maintenance.
+     */
+    if (meetingDate > todayPerth) {
+      if (existingMeeting.calculator_released_at) {
+        throw new Error(
+          "Released future meetings require administrator review.",
+        );
+      }
+
+      const { data: updatedMeeting, error } =
+        await supabase
+          .from("meetings")
+          .update({
+            track_condition: nextCondition,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", meetingId)
+          .is("calculator_released_at", null)
+          .is("abandoned_at", null)
+          .eq("meeting_date", meetingDate)
+          .filter(
+            "track_condition",
+            existingMeeting.track_condition == null
+              ? "is"
+              : "eq",
+            existingMeeting.track_condition ?? null,
+          )
+          .select("id")
+          .maybeSingle();
+
+      if (error || !updatedMeeting) {
+        throw new Error(
+          error?.message ||
+            "The meeting changed before the condition could be saved.",
+        );
+      }
+
+      conditionApplied = true;
+    } else {
+      /*
+       * Today's meetings must use protected
+       * transactional maintenance.
+       */
+      if (
+        process.env
+          .SMARTPUNT_V1_MANUAL_MAINTENANCE_EXECUTION
+          !== "enabled"
+      ) {
+        throw new Error(
+          "Protected manual maintenance is disabled.",
+        );
+      }
+
+      if (!profile?.id) {
+        throw new Error(
+          "Authenticated administrator is required.",
+        );
+      }
+
+      if (
+        existingMeeting.calculator_released_at &&
+        (
+          !process.env.SMARTPUNT_V1_AUTOMATION_SECRET ||
+          process.env.SMARTPUNT_V1_AUTOMATION_SECRET.length < 32
+        )
+      ) {
+        throw new Error(
+          "Maintenance calculation configuration is missing.",
+        );
+      }
+
+      const { data: meetingRaces, error: racesError } =
+        await supabase
+          .from("races")
+          .select("id, race_number")
+          .eq("meeting_id", meetingId)
+          .order("id", { ascending: true });
+
+      if (
+        racesError ||
+        !meetingRaces ||
+        meetingRaces.length === 0
+      ) {
+        throw new Error(
+          racesError?.message ||
+            "Meeting races could not be verified.",
+        );
+      }
+
+      const meetingMaps = await serviceRoleSelect(
+        `pf_meeting_map?select=pf_meeting_id` +
+          `&smartpunt_meeting_id=eq.${meetingId}` +
+          `&limit=2`,
+      );
+
+      if (
+        !Array.isArray(meetingMaps) ||
+        meetingMaps.length !== 1
+      ) {
+        throw new Error(
+          "Protected condition changes require a verified meeting mapping.",
+        );
+      }
+
+      const pfMeetingId =
+        meetingMaps[0].pf_meeting_id;
+
+      const scheduleInputs = new Map<
+        number,
+        Parameters<
+          typeof resolvePuntingFormRaceSchedule
+        >[0]
+      >();
+
+      const raceSchedules: {
+        race_id: number;
+        scheduled_start: string;
+      }[] = [];
+
+      /*
+       * Verify every race against the V2 schedule,
+       * including races that have already started.
+       */
+      for (const race of meetingRaces) {
+        const raceId = Number(race.id);
+
+        if (
+          !Number.isSafeInteger(raceId) ||
+          raceId <= 0
+        ) {
+          throw new Error(
+            "Invalid meeting race identity.",
+          );
+        }
+
+        const raceMaps = await serviceRoleSelect(
+          `pf_race_map?select=pf_race_id,pf_meeting_id` +
+            `&smartpunt_race_id=eq.${raceId}` +
+            `&limit=2`,
+        );
+
+        if (
+          !Array.isArray(raceMaps) ||
+          raceMaps.length !== 1 ||
+          String(raceMaps[0].pf_meeting_id) !==
+            String(pfMeetingId)
+        ) {
+          throw new Error(
+            `Provider mapping could not be verified for R${race.race_number}.`,
+          );
+        }
+
+        const scheduleInput = {
+          raceId,
+          meetingDate,
+          raceNumber: Number(race.race_number),
+          pfMeetingId,
+          pfRaceId: raceMaps[0].pf_race_id,
+        };
+
+        const schedule =
+          await resolvePuntingFormRaceSchedule(
+            scheduleInput,
+          );
+
+        if (
+          ![
+            "BEFORE_START",
+            "START_TIME_PASSED",
+          ].includes(schedule.status) ||
+          !schedule.scheduledStartUtc ||
+          !Number.isFinite(
+            Date.parse(schedule.scheduledStartUtc),
+          )
+        ) {
+          throw new Error(
+            `Scheduled start could not be verified for R${race.race_number}.`,
+          );
+        }
+
+        scheduleInputs.set(
+          raceId,
+          scheduleInput,
+        );
+
+        raceSchedules.push({
+          race_id: raceId,
+          scheduled_start:
+            schedule.scheduledStartUtc,
+        });
+      }
+
+      if (
+        scheduleInputs.size !== meetingRaces.length ||
+        raceSchedules.length !== meetingRaces.length
+      ) {
+        throw new Error(
+          "Meeting schedule coverage did not reconcile.",
+        );
+      }
+
+      /*
+       * Recheck schedules before submitting the
+       * transactional condition update.
+       */
+      for (const raceSchedule of raceSchedules) {
+        const scheduleInput = scheduleInputs.get(
+          raceSchedule.race_id,
+        );
+
+        if (!scheduleInput) {
+          throw new Error(
+            "Race schedule input is missing.",
+          );
+        }
+
+        const finalSchedule =
+          await resolvePuntingFormRaceSchedule(
+            scheduleInput,
+          );
+
+        if (
+          ![
+            "BEFORE_START",
+            "START_TIME_PASSED",
+          ].includes(finalSchedule.status) ||
+          finalSchedule.scheduledStartUtc !==
+            raceSchedule.scheduled_start
+        ) {
+          throw new Error(
+            "A race schedule changed during condition preparation.",
+          );
+        }
+      }
+
+      conditionRequestSubmitted = true;
+
+      const result = await serviceRoleFetch(
+        "rpc/smartpunt_apply_manual_condition_change",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            p_meeting_id: meetingId,
+            p_expected_condition:
+              existingMeeting.track_condition ?? null,
+            p_new_condition: nextCondition,
+            p_requested_by: profile.id,
+            p_race_schedules: raceSchedules,
+          }),
+        },
+      );
+
+      if (
+        result?.status === "NO_CHANGE" &&
+        Number(result.meeting_id) === meetingId &&
+        result.audit_records === 0 &&
+        result.refresh_count === 0 &&
+        result.database_writes === 0 &&
+        result.calculator_recalculations === 0
+      ) {
+        return {
+          success: true,
+          error: null,
+        };
+      }
+
+      if (
+        !result ||
+        result.status !== "APPLIED" ||
+        Number(result.meeting_id) !== meetingId ||
+        result.previous_condition !==
+          existingMeeting.track_condition ||
+        result.new_condition !== nextCondition ||
+        result.audit_records !== meetingRaces.length ||
+        result.calculator_recalculations !== 0 ||
+        !Number.isSafeInteger(result.refresh_count) ||
+        result.refresh_count < 0 ||
+        !Number.isSafeInteger(result.protected_count) ||
+        result.protected_count < 0 ||
+        result.refresh_count + result.protected_count >
+          meetingRaces.length ||
+        !Array.isArray(result.refresh_races) ||
+        result.refresh_races.length !==
+          result.refresh_count ||
+        !Array.isArray(result.protected_races) ||
+        result.protected_races.length !==
+          result.protected_count
+      ) {
+        throw new Error(
+          "Condition update response did not reconcile.",
+        );
+      }
+
+      conditionApplied = true;
+
+      const protectedRaceIds = new Set<number>();
+
+      for (const protectedRaceId of result.protected_races) {
+        const raceId = Number(protectedRaceId);
+
+        if (
+          !scheduleInputs.has(raceId) ||
+          protectedRaceIds.has(raceId)
+        ) {
+          throw new Error(
+            "Protected race identities did not reconcile.",
+          );
+        }
+
+        protectedRaceIds.add(raceId);
+      }
+
+      const refreshRaceIds = new Set<number>();
+      const refreshAuditIds = new Set<number>();
+
+      const refreshJobs: {
+        raceId: number;
+        auditId: number;
+        scheduledStart: string;
+        scheduleInput: Parameters<
+          typeof resolvePuntingFormRaceSchedule
+        >[0];
+      }[] = [];
+
+      /*
+       * Validate every refresh obligation before
+       * recalculating any predictions.
+       */
+      for (const refresh of result.refresh_races) {
+        const raceId = Number(refresh.race_id);
+        const auditId = Number(refresh.audit_id);
+
+        const scheduleInput =
+          scheduleInputs.get(raceId);
+
+        const raceSchedule = raceSchedules.find(
+          (item) => item.race_id === raceId,
+        );
+
+        if (
+          !Number.isSafeInteger(raceId) ||
+          !Number.isSafeInteger(auditId) ||
+          auditId <= 0 ||
+          !scheduleInput ||
+          !raceSchedule ||
+          protectedRaceIds.has(raceId) ||
+          refreshRaceIds.has(raceId) ||
+          refreshAuditIds.has(auditId) ||
+          Date.parse(refresh.scheduled_start) !==
+            Date.parse(raceSchedule.scheduled_start)
+        ) {
+          throw new Error(
+            "Condition refresh identities did not reconcile.",
+          );
+        }
+
+        refreshRaceIds.add(raceId);
+        refreshAuditIds.add(auditId);
+
+        refreshJobs.push({
+          raceId,
+          auditId,
+          scheduledStart:
+            raceSchedule.scheduled_start,
+          scheduleInput,
+        });
+      }
+
+      /*
+       * Refresh the earliest upcoming races first.
+       */
+      refreshJobs.sort(
+        (a, b) =>
+          Date.parse(a.scheduledStart) -
+          Date.parse(b.scheduledStart),
+      );
+
+      const failedRaces: number[] = [];
+
+      for (const job of refreshJobs) {
+        try {
+          await refreshProtectedManualMaintenance(
+            job.raceId,
+            job.auditId,
+            job.scheduleInput,
+            job.scheduledStart,
+          );
+        } catch (refreshError) {
+          failedRaces.push(job.raceId);
+
+          console.error(
+            "[SmartPunt Condition Refresh Failed]",
+            {
+              meetingId,
+              raceId: job.raceId,
+              auditId: job.auditId,
+              error: refreshError,
+            },
+          );
+        }
+      }
+
+      if (failedRaces.length > 0) {
+        throw new Error(
+          `${failedRaces.length} race refresh(es) require reconciliation. ` +
+            `Race IDs: ${failedRaces.join(", ")}.`,
+        );
+      }
+
+      console.info(
+        "[SmartPunt Protected Condition Change]",
+        {
+          meetingId,
+          previousCondition,
+          nextCondition,
+          protectedRaces: result.protected_count,
+          refreshedRaces: result.refresh_count,
+          auditRecords: result.audit_records,
+        },
+      );
+    }
+  } catch (conditionError) {
+    console.error(
+      "[SmartPunt Condition Maintenance]",
+      {
+        meetingId,
+        previousCondition,
+        nextCondition,
+        conditionApplied,
+        conditionRequestSubmitted,
+        error: conditionError,
+      },
+    );
+
+    if (
+      conditionApplied ||
+      conditionRequestSubmitted
+    ) {
+      revalidatePath("/current-races");
+      revalidatePath("/race-archive");
+      revalidatePath("/admin/calculator");
+      revalidatePath("/subscriber-dashboard");
+      revalidatePath(
+        "/smartpunt-calculator-live-picks",
+      );
+      revalidatePath(
+        "/admin/power-rating-race-card",
+      );
+    }
+
+    const message =
+      conditionError instanceof Error
+        ? conditionError.message
+        : "Unknown condition maintenance error.";
+
+    return {
+      success: false,
+      error: conditionApplied
+        ? `Track condition was saved, but maintenance requires review. ${message}`
+        : conditionRequestSubmitted
+          ? `Condition update could not be confirmed. Check the meeting and maintenance audit before retrying. ${message}`
+          : message,
+    };
+  }
   /*
    * SmartPunt in-app notification.
    *
