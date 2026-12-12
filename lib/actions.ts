@@ -6471,10 +6471,10 @@ export async function updateMeetingConditionAction(formData: FormData) {
           );
 
         if (
-          ![
-            "BEFORE_START",
-            "START_TIME_PASSED",
-          ].includes(finalSchedule.status) ||
+          (
+            finalSchedule.status !== "BEFORE_START" &&
+            finalSchedule.status !== "START_TIME_PASSED"
+          ) ||
           finalSchedule.scheduledStartUtc !==
             raceSchedule.scheduled_start
         ) {
