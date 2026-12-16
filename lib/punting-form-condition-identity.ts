@@ -393,26 +393,36 @@ export async function prepareAutomaticConditionChange(
   // ==================================================
 
   const {
-    data: manualChanges,
+    data: hasNewerManualConditionChange,
     error: manualChangesError,
-  } = await supabase
-    .from("smartpunt_manual_maintenance_audit")
-    .select("id,created_at")
-    .eq("smartpunt_meeting_id", meetingId)
-    .eq("operation_type", "manual_condition_change")
-    .gte(
-      "created_at",
-      evidence.evidenceCollectedAtUtc
-    )
-    .limit(1);
+  } = await supabase.rpc(
+    "smartpunt_has_newer_manual_condition_change",
+    {
+      p_smartpunt_meeting_id: meetingId,
+      p_evidence_collected_at:
+        evidence.evidenceCollectedAtUtc,
+    }
+  );
 
-  if (manualChangesError || !manualChanges) {
+  if (
+    manualChangesError ||
+    typeof hasNewerManualConditionChange !== "boolean"
+  ) {
+    console.error(
+      "[SmartPunt Condition History Check]",
+      {
+        meetingId,
+        code: manualChangesError?.code ?? null,
+        message: manualChangesError?.message ?? null,
+      }
+    );
+
     throw new Error(
       "Manual condition maintenance history unavailable."
     );
   }
 
-  if (manualChanges.length > 0) {
+  if (hasNewerManualConditionChange === true) {
     throw new Error(
       "Manual condition change requires newer provider evidence."
     );
