@@ -2474,13 +2474,13 @@ export async function sendPowerRatingRaceCardEmailAction() {
         if (!topRunner) return null;
 
         const raceConfidence = calculateRaceConfidence(scoredRunners, {
-          trackCondition: meeting?.track_condition || null,
+trackCondition: race.track_condition || meeting?.track_condition || null,
           raceName: race.race_name,
           placeTerms: (race as any).place_terms || "top_3",
         });
 
 const qualifiedTip = getQualifiedCalculatorTip(scoredRunners, {
-  trackCondition: meeting?.track_condition || null,
+trackCondition: race.track_condition || meeting?.track_condition || null,
   raceName: race.race_name,
   placeTerms: (race as any).place_terms || "top_3",
   meetingDate: meeting?.meeting_date || null,
@@ -2490,7 +2490,10 @@ const qualifiedTip = getQualifiedCalculatorTip(scoredRunners, {
 
         return {
           meetingName: meeting?.meeting_name || "Unknown meeting",
-          trackCondition: meeting?.track_condition || "",
+          trackCondition:
+            race.track_condition ||
+            meeting?.track_condition ||
+            "",
           raceNumber: Number(race.race_number),
           raceName: race.race_name || "",
           distance: race.distance_m || null,
@@ -3014,9 +3017,12 @@ async function saveRaceClassificationSnapshot({
     ),
 
     track_condition:
-      meeting?.track_condition || null,
+      race.track_condition ||
+      meeting?.track_condition ||
+      null,
 
     condition_band: getResearchConditionBand(
+      race.track_condition ||
       meeting?.track_condition,
     ),
 
@@ -3202,7 +3208,9 @@ async function savePredictionSnapshotRunners({
           : null,
 
       track_condition:
-        meeting?.track_condition || null,
+        race.track_condition ||
+        meeting?.track_condition ||
+        null,
 
       place_terms:
         (race as any)?.place_terms || "top_3",
@@ -4520,15 +4528,19 @@ if (!scoredRunners.length) {
       (meeting) => Number(meeting.id) === Number(activeRace.meeting_id),
     ) || null;
 
+  const effectiveTrackCondition =
+    activeRace.track_condition ||
+    meetingForSnapshot?.track_condition ||
+    null;
+
 const raceConfidence = calculateRaceConfidence(scoredRunners, {
-  trackCondition: meetingForSnapshot?.track_condition || null,
+  trackCondition: effectiveTrackCondition,
   raceName: activeRace.race_name || "",
   placeTerms: (activeRace as any)?.place_terms || "top_3",
 });
 
 const qualifiedTip = getQualifiedCalculatorTip(scoredRunners, {
-  trackCondition:
-    meetingForSnapshot?.track_condition || null,
+  trackCondition: effectiveTrackCondition,
   raceName: activeRace.race_name || "",
   placeTerms:
     (activeRace as any)?.place_terms || "top_3",
@@ -4629,7 +4641,7 @@ function getSmartPuntTipType(runnerId: number) {
     race_number: Number(activeRace.race_number),
     race_name: activeRace.race_name || null,
     distance_m: activeRace.distance_m || null,
-    track_condition: meetingForSnapshot?.track_condition || null,
+    track_condition: effectiveTrackCondition,
     horse_name: runner.horse_name || null,
     power_rating: runner.smartpunt_power_rating ?? null,
     power_rank: powerRankByRunnerId.get(Number(runner.id)) || null,
