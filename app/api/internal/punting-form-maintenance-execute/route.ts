@@ -127,7 +127,9 @@ export async function POST(request: Request) {
           ? 1
           : body.mode === "recovery_execute"
             ? 7
-            : 2
+            : body.mode === "condition_execute"
+              ? 5
+              : 2
       )
   ) {
     return response(
@@ -180,6 +182,24 @@ export async function POST(request: Request) {
       (
         !Number.isSafeInteger(body.meetingId) ||
         body.meetingId <= 0
+      )
+    ) ||
+    (
+      executeCondition &&
+      (
+        typeof body.expectedEvidenceSnapshotId !==
+          "string" ||
+        !/^[1-9][0-9]*$/.test(
+          body.expectedEvidenceSnapshotId,
+        ) ||
+        !["Good", "Soft", "Heavy", "Synthetic"].includes(
+          body.expectedPreviousCondition,
+        ) ||
+        !["Good", "Soft", "Heavy", "Synthetic"].includes(
+          body.expectedNewCondition,
+        ) ||
+        body.expectedPreviousCondition ===
+          body.expectedNewCondition
       )
     ) ||
     (
@@ -399,6 +419,32 @@ export async function POST(request: Request) {
           "CONDITION_CHANGE_CANDIDATE"
       ) {
         const evidence = preparation.evidence;
+
+        if (
+          String(evidence.evidenceSnapshotId) !==
+            body.expectedEvidenceSnapshotId ||
+          preparation.expectedCondition !==
+            body.expectedPreviousCondition ||
+          preparation.newCondition !==
+            body.expectedNewCondition
+        ) {
+          return response(
+            {
+              success: false,
+              mode: conditionMode,
+              status: "CONDITION_EVIDENCE_CHANGED",
+              meetingId: body.meetingId,
+              error:
+                "Condition evidence changed after preview",
+              execution_attempted: false,
+              reconciliation_required: false,
+              database_writes: 0,
+              calculator_recalculations: 0,
+              execution_authorised: false,
+            },
+            409,
+          );
+        }
 
         const evidenceCollectedAt = Date.parse(
           evidence.evidenceCollectedAtUtc,
