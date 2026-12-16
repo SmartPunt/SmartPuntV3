@@ -1,0 +1,31 @@
+name: SmartPunt V1 Maintenance Safety Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-safety-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install existing TypeScript dependency
+        run: |
+          npm install \
+            --no-save \
+            --package-lock=false \
+            --ignore-scripts \
+            typescript@5.7.2
+
+      - name: Run offline endpoint safety tests
+        run: |
+          node --test tests/condition-execution-safety.test.cjs
