@@ -6,6 +6,7 @@ export type Race = {
   race_number: number;
   race_name: string;
   distance_m: number | null;
+  track_condition?: string | null;
   place_terms?: "win_only" | "top_2" | "top_3" | null;
   status: "draft" | "published" | "closed";
   published_at: string | null;
@@ -922,7 +923,10 @@ const importedScore = scoreImportedStatRecord(conditionRecord);
 
 const matchingRuns = historyRuns.filter(
   (run) =>
-    getConditionBucket(run.meeting?.track_condition) === target,
+    getConditionBucket(
+      run.race?.track_condition ||
+      run.meeting?.track_condition
+    ) === target,
 );
 
 const evidenceDecision = chooseEvidence({
@@ -1863,9 +1867,20 @@ const distanceEffectiveRuns = distanceHistoryRuns.reduce(
 const trackHistoryRuns = historyRuns.filter(
   (run) => run.meeting?.meeting_name === raceMeeting?.meeting_name,
 );
-const conditionBucket = getConditionBucket(raceMeeting?.track_condition);
+const effectiveTrackCondition =
+  activeRace.track_condition ||
+  raceMeeting?.track_condition ||
+  null;
+
+const conditionBucket =
+  getConditionBucket(effectiveTrackCondition);
+
 const conditionHistoryRuns = historyRuns.filter(
-  (run) => getConditionBucket(run.meeting?.track_condition) === conditionBucket,
+  (run) =>
+    getConditionBucket(
+      run.race?.track_condition ||
+      run.meeting?.track_condition
+    ) === conditionBucket,
 );
 const conditionRecord =
   conditionBucket === "Good"
@@ -1902,7 +1917,11 @@ const condition =
   scoreOverrides?.condition !== undefined &&
   Number.isFinite(Number(scoreOverrides.condition))
     ? clamp(Number(scoreOverrides.condition))
-: scoreConditionSuitability(historyRuns, raceMeeting?.track_condition, horse);
+: scoreConditionSuitability(
+    historyRuns,
+    effectiveTrackCondition,
+    horse,
+  );
 const effectiveBarrier = getEffectiveBarrier(runner, fieldWithScratchings);
 const effectiveWeight = getEffectiveWeight(runner);
 
@@ -2325,7 +2344,7 @@ const audit: RunnerScoringAudit = {
             : `No usable ${conditionBucket} evidence was available. Neutral score applied.`,
       details: [
         `Score: ${formatAuditScore(condition)}`,
-        `Track condition: ${raceMeeting?.track_condition || "Unknown"}`,
+        `Track condition: ${effectiveTrackCondition || "Unknown"}`,
         `Condition bucket: ${conditionBucket}`,
         `SmartPunt exact condition history: ${conditionStats.runs} runs, ${conditionStats.wins} wins, ${conditionStats.places} places (${conditionStats.placeRate}% place rate)`,
         `Stored condition record: ${conditionRecord || "Not supplied"}`,
@@ -2450,7 +2469,7 @@ const audit: RunnerScoringAudit = {
       smartpunt_power_rating: horse?.smartpunt_power_rating ?? null,
       meeting_name: raceMeeting?.meeting_name || "Unknown meeting",
       meeting_date: raceMeeting?.meeting_date || "",
-      track_condition: raceMeeting?.track_condition || null,
+      track_condition: effectiveTrackCondition,
       race_name: activeRace.race_name,
       race_number: activeRace.race_number,
       distance_m: activeRace.distance_m,
