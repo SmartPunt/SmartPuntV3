@@ -128,7 +128,7 @@ export async function POST(request: Request) {
           : body.mode === "recovery_execute"
             ? 7
             : body.mode === "condition_execute"
-              ? 5
+              ? 6
               : 2
       )
   ) {
@@ -187,6 +187,11 @@ export async function POST(request: Request) {
     (
       executeCondition &&
       (
+        typeof body.expectedPreparationFingerprint !==
+          "string" ||
+        !/^[a-f0-9]{64}$/.test(
+          body.expectedPreparationFingerprint,
+        ) ||
         typeof body.expectedEvidenceSnapshotId !==
           "string" ||
         !/^[1-9][0-9]*$/.test(
@@ -413,38 +418,112 @@ export async function POST(request: Request) {
         );
       }
 
+       // Bind execution to the complete approved preparation.
+
+      const preparationFingerprint = createHash("sha256")
+        .update(
+          JSON.stringify({
+            version: 1,
+
+            status: preparation.status,
+
+            meetingId: preparation.meetingId,
+
+            meetingDate: preparation.meetingDate,
+
+            pfMeetingId: String(
+              preparation.pfMeetingId,
+            ),
+
+            expectedCondition:
+              preparation.expectedCondition,
+
+            newCondition:
+              preparation.newCondition,
+
+            evidenceSnapshotId: String(
+              preparation.evidence.evidenceSnapshotId,
+            ),
+
+            evidenceCollectedAtUtc:
+              preparation.evidence.evidenceCollectedAtUtc,
+
+            raceCount: preparation.raceCount,
+
+            raceSchedules: preparation.raceSchedules
+              .map((schedule) => ({
+                race_id: Number(schedule.race_id),
+
+                pf_race_id: String(
+                  schedule.pf_race_id,
+                ),
+
+                scheduled_start:
+                  schedule.scheduled_start,
+              }))
+              .sort(
+                (a, b) => a.race_id - b.race_id,
+              ),
+
+            upcomingRaceIds: [
+              ...preparation.upcomingRaceIds,
+            ].sort((a, b) => a - b),
+
+            protectedRaceIds: [
+              ...preparation.protectedRaceIds,
+            ].sort((a, b) => a - b),
+
+            expectedRefreshRaceIds: [
+              ...preparation.expectedRefreshRaceIds,
+            ].sort((a, b) => a - b),
+          }),
+        )
+        .digest("hex");
+
+      if (
+        executeCondition &&
+        (
+          preparation.status !==
+            "CONDITION_CHANGE_CANDIDATE" ||
+
+          String(
+            preparation.evidence.evidenceSnapshotId,
+          ) !== body.expectedEvidenceSnapshotId ||
+
+          preparation.expectedCondition !==
+            body.expectedPreviousCondition ||
+
+          preparation.newCondition !==
+            body.expectedNewCondition ||
+
+          preparationFingerprint !==
+            body.expectedPreparationFingerprint
+        )
+      ) {
+        return response(
+          {
+            success: false,
+            mode: conditionMode,
+            status: "CONDITION_EVIDENCE_CHANGED",
+            meetingId: body.meetingId,
+            error:
+              "Condition preparation changed after preview",
+            execution_attempted: false,
+            reconciliation_required: false,
+            database_writes: 0,
+            calculator_recalculations: 0,
+            execution_authorised: false,
+          },
+          409,
+        );
+      }
+
       if (
         executeCondition &&
         preparation.status ===
           "CONDITION_CHANGE_CANDIDATE"
       ) {
         const evidence = preparation.evidence;
-
-        if (
-          String(evidence.evidenceSnapshotId) !==
-            body.expectedEvidenceSnapshotId ||
-          preparation.expectedCondition !==
-            body.expectedPreviousCondition ||
-          preparation.newCondition !==
-            body.expectedNewCondition
-        ) {
-          return response(
-            {
-              success: false,
-              mode: conditionMode,
-              status: "CONDITION_EVIDENCE_CHANGED",
-              meetingId: body.meetingId,
-              error:
-                "Condition evidence changed after preview",
-              execution_attempted: false,
-              reconciliation_required: false,
-              database_writes: 0,
-              calculator_recalculations: 0,
-              execution_authorised: false,
-            },
-            409,
-          );
-        }
 
         const evidenceCollectedAt = Date.parse(
           evidence.evidenceCollectedAtUtc,
@@ -472,7 +551,7 @@ export async function POST(request: Request) {
           data: execution,
           error: executionError,
         } = await supabase.rpc(
-          "smartpunt_execute_maintenance_condition_change",
+          "smartpunt_execute_guarded_condition_change",
           {
             p_smartpunt_meeting_id:
               preparation.meetingId,
@@ -497,6 +576,15 @@ export async function POST(request: Request) {
 
             p_race_schedules:
               preparation.raceSchedules,
+
+            p_expected_updated_race_ids:
+              preparation.upcomingRaceIds,
+
+            p_expected_protected_race_ids:
+              preparation.protectedRaceIds,
+
+            p_expected_refresh_race_ids:
+              preparation.expectedRefreshRaceIds,
           },
         );
 
@@ -507,6 +595,11 @@ export async function POST(request: Request) {
           );
         }
 
+        if (execution.approval_verified !== true) {
+          throw new Error(
+            "Condition database approval was not verified",
+          );
+        }
         if (
           [
             "ALREADY_APPLIED",
@@ -772,6 +865,8 @@ export async function POST(request: Request) {
 
         evidenceSavedAtUtc:
           preparation.evidence.evidenceSavedAtUtc,
+
+        preparationFingerprint,
 
         elapsedMs:
           Date.now() - startedAt,
