@@ -21,6 +21,12 @@ const compiled = ts.transpileModule(source, {
 
 const SECRET = "offline-condition-test-secret-only";
 
+const TEST_COLLECTED_AT = new Date().toISOString();
+
+const TEST_SCHEDULED_START = new Date(
+  Date.now() + 3600000
+).toISOString();
+
 const approvedRequest = {
   mode: "condition_execute",
   meetingId: 1595,
@@ -39,16 +45,16 @@ function createEndpoint(options = {}) {
   const preparation = {
     status: "CONDITION_CHANGE_CANDIDATE",
     meetingId: 1595,
-    pfMeetingId: 245080,
+    meetingDate: "2026-12-16",
+    pfMeetingId: "245080",
     expectedCondition: "Soft",
     newCondition: "Good",
     raceCount: 1,
     raceSchedules: [
       {
         race_id: 11848,
-        scheduled_start: new Date(
-          Date.now() + 3600000
-        ).toISOString(),
+        pf_race_id: "1383106",
+        scheduled_start: TEST_SCHEDULED_START,
       },
     ],
     upcomingRaceIds: [11848],
@@ -59,15 +65,17 @@ function createEndpoint(options = {}) {
     execution_authorised: false,
     evidence: {
       evidenceSnapshotId: "4386",
-      evidenceCollectedAtUtc: new Date().toISOString(),
+      evidenceCollectedAtUtc: TEST_COLLECTED_AT,
       providerEvidence: {},
     },
     ...options.preparation,
   };
 
   const database = {
-    async rpc() {
+    async rpc(name, parameters) {
       calls.rpc += 1;
+      calls.rpcName = name;
+      calls.rpcParameters = parameters;
 
       // No real database connection exists.
       throw new Error("OFFLINE_RPC_SENTINEL");
@@ -200,16 +208,45 @@ function createEndpoint(options = {}) {
 
   return { request, calls };
 }
+async function getApprovedRequest() {
+  const endpoint = createEndpoint();
 
+  const preview = await endpoint.request({
+    mode: "condition_preview",
+    meetingId: 1595,
+  });
+
+  assert.equal(preview.status, 200);
+
+  assert.equal(
+    preview.body.status,
+    "CONDITION_CHANGE_CANDIDATE"
+  );
+
+  assert.match(
+    preview.body.preparationFingerprint,
+    /^[a-f0-9]{64}$/
+  );
+
+  assert.equal(endpoint.calls.rpc, 0);
+  assert.equal(endpoint.calls.calculation, 0);
+
+  return {
+    ...approvedRequest,
+    expectedPreparationFingerprint:
+      preview.body.preparationFingerprint,
+  };
+}
 async function verifyEvidenceRefusal(
   requestBody,
   options = {}
 ) {
   const endpoint = createEndpoint(options);
 
-  const result = await endpoint.request(
-    requestBody
-  );
+  const result = await endpoint.request({
+    ...(await getApprovedRequest()),
+    ...requestBody,
+  });
 
   assert.equal(result.status, 409);
 
@@ -323,7 +360,7 @@ test(
     });
 
     const result = await endpoint.request(
-      approvedRequest
+      await getApprovedRequest()
     );
 
     assert.equal(result.status, 503);
@@ -344,7 +381,7 @@ test(
     const endpoint = createEndpoint();
 
     const result = await endpoint.request(
-      approvedRequest,
+      await getApprovedRequest(),
       "incorrect-secret"
     );
 
@@ -370,7 +407,7 @@ test(
     });
 
     const result = await endpoint.request(
-      approvedRequest
+      await getApprovedRequest()
     );
 
     assert.equal(result.status, 409);
@@ -391,12 +428,41 @@ test(
     const endpoint = createEndpoint();
 
     const result = await endpoint.request(
-      approvedRequest
+      await getApprovedRequest()
     );
 
     assert.equal(endpoint.calls.preparation, 1);
     assert.equal(endpoint.calls.rpc, 1);
     assert.equal(endpoint.calls.calculation, 0);
+
+    assert.equal(
+      endpoint.calls.rpcName,
+      "smartpunt_execute_guarded_condition_change"
+    );
+
+    assert.deepEqual(
+      Array.from(
+        endpoint.calls.rpcParameters
+          .p_expected_updated_race_ids
+      ),
+      [11848]
+    );
+
+    assert.deepEqual(
+      Array.from(
+        endpoint.calls.rpcParameters
+          .p_expected_protected_race_ids
+      ),
+      []
+    );
+
+    assert.deepEqual(
+      Array.from(
+        endpoint.calls.rpcParameters
+          .p_expected_refresh_race_ids
+      ),
+      [11848]
+    );
 
     // The mocked RPC deliberately throws.
     // The endpoint must require reconciliation.
@@ -412,5 +478,150 @@ test(
       result.body.reconciliation_required,
       true
     );
+  }
+);
+test(
+  "Changed race schedule is refused before RPC",
+  async () => {
+    await verifyEvidenceRefusal(
+      approvedRequest,
+      {
+        preparation: {
+          raceSchedules: [
+            {
+              race_id: 11848,
+              pf_race_id: "1383106",
+              scheduled_start: new Date(
+                Date.parse(TEST_SCHEDULED_START)
+                  + 600000
+              ).toISOString(),
+            },
+          ],
+        },
+      }
+    );
+  }
+);
+
+test(
+  "Changed provider race mapping is refused before RPC",
+  async () => {
+    await verifyEvidenceRefusal(
+      approvedRequest,
+      {
+        preparation: {
+          raceSchedules: [
+            {
+              race_id: 11848,
+              pf_race_id: "1383107",
+              scheduled_start:
+                TEST_SCHEDULED_START,
+            },
+          ],
+        },
+      }
+    );
+  }
+);
+
+test(
+  "Changed provider meeting mapping is refused",
+  async () => {
+    await verifyEvidenceRefusal(
+      approvedRequest,
+      {
+        preparation: {
+          pfMeetingId: "245081",
+        },
+      }
+    );
+  }
+);
+
+test(
+  "Changed race eligibility is refused before RPC",
+  async () => {
+    await verifyEvidenceRefusal(
+      approvedRequest,
+      {
+        preparation: {
+          status:
+            "NO_REMAINING_ELIGIBLE_RACES",
+          upcomingRaceIds: [],
+          protectedRaceIds: [11848],
+          expectedRefreshRaceIds: [],
+        },
+      }
+    );
+  }
+);
+
+test(
+  "Changed refresh obligation is refused before RPC",
+  async () => {
+    await verifyEvidenceRefusal(
+      approvedRequest,
+      {
+        preparation: {
+          expectedRefreshRaceIds: [],
+        },
+      }
+    );
+  }
+);
+
+test(
+  "Changed meeting date is refused before RPC",
+  async () => {
+    await verifyEvidenceRefusal(
+      approvedRequest,
+      {
+        preparation: {
+          meetingDate: "2026-12-17",
+        },
+      }
+    );
+  }
+);
+
+test(
+  "Missing preparation fingerprint is refused",
+  async () => {
+    const endpoint = createEndpoint();
+
+    const result = await endpoint.request(
+      approvedRequest
+    );
+
+    assert.equal(result.status, 400);
+    assert.equal(endpoint.calls.preparation, 0);
+    assert.equal(endpoint.calls.rpc, 0);
+  }
+);
+
+test(
+  "Invalid preparation fingerprint is refused",
+  async () => {
+    const endpoint = createEndpoint();
+
+    const result = await endpoint.request({
+      ...approvedRequest,
+      expectedPreparationFingerprint: "invalid",
+    });
+
+    assert.equal(result.status, 400);
+    assert.equal(endpoint.calls.preparation, 0);
+    assert.equal(endpoint.calls.rpc, 0);
+  }
+);
+
+test(
+  "Different valid fingerprint is refused before RPC",
+  async () => {
+    await verifyEvidenceRefusal({
+      ...approvedRequest,
+      expectedPreparationFingerprint:
+        "0".repeat(64),
+    });
   }
 );
