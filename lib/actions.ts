@@ -13525,7 +13525,7 @@ const { data: raceConditionRows, error: raceConditionError } =
     ? await supabase
         .from("races")
 .select(
-  "id, meeting_id, distance_m, meetings(meeting_name, track_condition)",
+"id, meeting_id, distance_m, track_condition, meetings(meeting_name, track_condition)",
 )
         .in("id", raceIdsForCondition)
     : { data: [], error: null };
@@ -13550,7 +13550,11 @@ for (const raceRow of raceConditionRows || []) {
 
 raceDetailsByRaceId.set(Number((raceRow as any).id), {
   trackName: String(meetingData?.meeting_name || ""),
-  trackCondition: String(meetingData?.track_condition || ""),
+  trackCondition: String(
+    (raceRow as any).track_condition ||
+    meetingData?.track_condition ||
+    ""
+  ),
   distanceM: Number((raceRow as any).distance_m || 0) || null,
 });
 }
