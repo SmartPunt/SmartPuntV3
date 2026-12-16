@@ -16,6 +16,10 @@ import {
   prepareAutomaticScratchingBatch,
 } from "@/lib/punting-form-scratching-batch";
 
+import {
+  prepareAutomaticConditionChange,
+} from "@/lib/punting-form-condition-identity";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -153,12 +157,23 @@ export async function POST(request: Request) {
   const batchScratchingRequest =
     body.mode === "scratching_batch_preview";
 
+  const conditionPreviewRequest =
+    body.mode === "condition_preview";
+
   if (
     (
       !scratchingRequest &&
       !refreshRequest &&
       !recoveryRequest &&
-      !batchScratchingRequest
+      !batchScratchingRequest &&
+      !conditionPreviewRequest
+    ) ||
+    (
+      conditionPreviewRequest &&
+      (
+        !Number.isSafeInteger(body.meetingId) ||
+        body.meetingId <= 0
+      )
     ) ||
     (
       batchScratchingRequest &&
@@ -303,6 +318,113 @@ export async function POST(request: Request) {
       detectSessionInUrl: false,
     },
   });
+
+  if (conditionPreviewRequest) {
+    const startedAt = Date.now();
+
+    try {
+      const preparation =
+        await prepareAutomaticConditionChange(
+          supabase,
+          body.meetingId,
+        );
+
+      if (
+        preparation.meetingId !== body.meetingId ||
+        preparation.database_writes !== 0 ||
+        preparation.calculator_recalculations !== 0 ||
+        preparation.execution_authorised !== false ||
+        ![
+          "CONDITION_CHANGE_CANDIDATE",
+          "NO_CHANGE_REQUIRED",
+          "NO_REMAINING_ELIGIBLE_RACES",
+        ].includes(preparation.status)
+      ) {
+        throw new Error(
+          "Invalid condition preparation result",
+        );
+      }
+
+      if (
+        preparation.raceSchedules.length !==
+          preparation.raceCount ||
+        preparation.upcomingRaceIds.length +
+          preparation.protectedRaceIds.length !==
+          preparation.raceCount
+      ) {
+        throw new Error(
+          "Condition preparation race coverage mismatch",
+        );
+      }
+
+      return response({
+        success: true,
+        mode: "CONDITION_PREVIEW",
+        status: preparation.status,
+
+        meetingId: preparation.meetingId,
+        meetingDate: preparation.meetingDate,
+        pfMeetingId: preparation.pfMeetingId,
+
+        expectedCondition:
+          preparation.expectedCondition,
+
+        newCondition:
+          preparation.newCondition,
+
+        raceCount:
+          preparation.raceCount,
+
+        raceSchedules:
+          preparation.raceSchedules,
+
+        upcomingRaceIds:
+          preparation.upcomingRaceIds,
+
+        protectedRaceIds:
+          preparation.protectedRaceIds,
+
+        expectedRefreshRaceIds:
+          preparation.expectedRefreshRaceIds,
+
+        evidenceSnapshotId:
+          preparation.evidence.evidenceSnapshotId,
+
+        evidenceCollectedAtUtc:
+          preparation.evidence.evidenceCollectedAtUtc,
+
+        evidenceSavedAtUtc:
+          preparation.evidence.evidenceSavedAtUtc,
+
+        elapsedMs:
+          Date.now() - startedAt,
+
+        database_writes: 0,
+        calculator_recalculations: 0,
+        execution_authorised: false,
+      });
+
+    } catch (error) {
+      console.error(
+        "Automatic condition preview failed:",
+        error,
+      );
+
+      return response(
+        {
+          success: false,
+          mode: "CONDITION_PREVIEW",
+          status: "REVIEW_REQUIRED",
+          meetingId: body.meetingId,
+          error: "Condition preparation failed",
+          database_writes: 0,
+          calculator_recalculations: 0,
+          execution_authorised: false,
+        },
+        409,
+      );
+    }
+  }
 
   if (batchScratchingRequest) {
     const startedAt = Date.now();
