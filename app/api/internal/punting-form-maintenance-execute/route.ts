@@ -157,8 +157,15 @@ export async function POST(request: Request) {
   const batchScratchingRequest =
     body.mode === "scratching_batch_preview";
 
+  const executeCondition =
+    body.mode === "condition_execute";
+
   const conditionPreviewRequest =
     body.mode === "condition_preview";
+
+  const conditionRequest =
+    conditionPreviewRequest ||
+    executeCondition;
 
   if (
     (
@@ -166,10 +173,10 @@ export async function POST(request: Request) {
       !refreshRequest &&
       !recoveryRequest &&
       !batchScratchingRequest &&
-      !conditionPreviewRequest
+      !conditionRequest
     ) ||
     (
-      conditionPreviewRequest &&
+      conditionRequest &&
       (
         !Number.isSafeInteger(body.meetingId) ||
         body.meetingId <= 0
@@ -319,8 +326,37 @@ export async function POST(request: Request) {
     },
   });
 
-  if (conditionPreviewRequest) {
+  if (conditionRequest) {
     const startedAt = Date.now();
+
+    const conditionMode = executeCondition
+      ? "CONDITION_EXECUTE"
+      : "CONDITION_PREVIEW";
+
+    let executionAttempted = false;
+
+    if (
+      executeCondition &&
+      (
+        process.env.SMARTPUNT_V1_MAINTENANCE_EXECUTION !==
+          "enabled" ||
+        process.env.SMARTPUNT_V1_CONDITION_EXECUTION !==
+          "enabled"
+      )
+    ) {
+      return response(
+        {
+          success: false,
+          mode: conditionMode,
+          status: "EXECUTION_NOT_ACTIVATED",
+          error: "Automatic condition execution is disabled",
+          database_writes: 0,
+          calculator_recalculations: 0,
+          execution_authorised: false,
+        },
+        503,
+      );
+    }
 
     try {
       const preparation =
@@ -357,9 +393,304 @@ export async function POST(request: Request) {
         );
       }
 
+      if (
+        executeCondition &&
+        preparation.status ===
+          "CONDITION_CHANGE_CANDIDATE"
+      ) {
+        const evidence = preparation.evidence;
+
+        const evidenceCollectedAt = Date.parse(
+          evidence.evidenceCollectedAtUtc,
+        );
+
+        const now = Date.now();
+
+        if (
+          !Number.isFinite(evidenceCollectedAt) ||
+          evidenceCollectedAt > now ||
+          now - evidenceCollectedAt >
+            60 * 60 * 1000 ||
+          preparation.expectedCondition ===
+            preparation.newCondition ||
+          preparation.upcomingRaceIds.length === 0
+        ) {
+          throw new Error(
+            "Condition execution evidence is no longer eligible",
+          );
+        }
+
+        executionAttempted = true;
+
+        const {
+          data: execution,
+          error: executionError,
+        } = await supabase.rpc(
+          "smartpunt_execute_maintenance_condition_change",
+          {
+            p_smartpunt_meeting_id:
+              preparation.meetingId,
+
+            p_pf_meeting_id:
+              preparation.pfMeetingId,
+
+            p_expected_condition:
+              preparation.expectedCondition,
+
+            p_new_condition:
+              preparation.newCondition,
+
+            p_evidence_snapshot_id:
+              evidence.evidenceSnapshotId,
+
+            p_evidence_collected_at:
+              evidence.evidenceCollectedAtUtc,
+
+            p_provider_evidence:
+              evidence.providerEvidence,
+
+            p_race_schedules:
+              preparation.raceSchedules,
+          },
+        );
+
+        if (executionError || !execution) {
+          throw new Error(
+            executionError?.message ??
+              "Missing condition execution result",
+          );
+        }
+
+        if (
+          [
+            "ALREADY_APPLIED",
+            "NO_CHANGE_REQUIRED",
+            "NO_REMAINING_ELIGIBLE_RACES",
+          ].includes(execution.status)
+        ) {
+          if (
+            execution.database_writes !== 0
+          ) {
+            throw new Error(
+              "Unexpected condition no-change result",
+            );
+          }
+
+          return response({
+            success: true,
+            mode: conditionMode,
+            status: execution.status,
+            meetingId: preparation.meetingId,
+            refresh_reconciliation_required: true,
+            database_writes: 0,
+            calculator_recalculations: 0,
+            execution_authorised: true,
+          });
+        }
+
+        if (
+          execution.status !== "APPLIED" ||
+          Number(execution.meeting_id) !==
+            preparation.meetingId ||
+          String(execution.pf_meeting_id) !==
+            String(preparation.pfMeetingId) ||
+          String(execution.evidence_snapshot_id) !==
+            String(evidence.evidenceSnapshotId) ||
+          execution.previous_condition !==
+            preparation.expectedCondition ||
+          execution.new_condition !==
+            preparation.newCondition ||
+          execution.calculator_recalculations !== 0 ||
+          !Number.isSafeInteger(
+            execution.updated_count,
+          ) ||
+          execution.updated_count < 1 ||
+          !Number.isSafeInteger(
+            execution.protected_count,
+          ) ||
+          execution.protected_count < 0 ||
+          execution.updated_count +
+            execution.protected_count !==
+            preparation.raceCount ||
+          execution.audit_records !==
+            execution.updated_count ||
+          !Array.isArray(execution.updated_races) ||
+          execution.updated_races.length !==
+            execution.updated_count ||
+          !Array.isArray(execution.refresh_races) ||
+          !Number.isSafeInteger(
+            execution.refresh_count,
+          ) ||
+          execution.refresh_count < 0 ||
+          execution.refresh_races.length !==
+            execution.refresh_count
+        ) {
+          throw new Error(
+            "Condition execution result requires reconciliation",
+          );
+        }
+
+        const eligibleRaceIds = new Set<number>(
+          preparation.upcomingRaceIds,
+        );
+
+        const expectedRefreshRaceIds =
+          new Set<number>(
+            preparation.expectedRefreshRaceIds,
+          );
+
+        const schedules = new Map(
+          preparation.raceSchedules.map(
+            (schedule) => [
+              Number(schedule.race_id),
+              Date.parse(schedule.scheduled_start),
+            ] as const,
+          ),
+        );
+
+        const updatedRaceIds = new Set<number>();
+        const auditIds = new Set<number>();
+
+        const pendingRefreshes =
+          new Map<number, number>();
+
+        for (const race of execution.updated_races) {
+          const raceId = Number(race.race_id);
+          const auditId = Number(race.audit_id);
+
+          if (
+            !eligibleRaceIds.has(raceId) ||
+            updatedRaceIds.has(raceId) ||
+            !Number.isSafeInteger(auditId) ||
+            auditId <= 0 ||
+            auditIds.has(auditId) ||
+            Date.parse(race.scheduled_start) !==
+              schedules.get(raceId) ||
+            !["pending", "not_required"].includes(
+              race.refresh_status,
+            ) ||
+            (
+              race.refresh_status === "pending"
+            ) !== expectedRefreshRaceIds.has(raceId)
+          ) {
+            throw new Error(
+              "Condition execution race identity mismatch",
+            );
+          }
+
+          updatedRaceIds.add(raceId);
+          auditIds.add(auditId);
+
+          if (race.refresh_status === "pending") {
+            pendingRefreshes.set(raceId, auditId);
+          }
+        }
+
+        if (
+          pendingRefreshes.size !==
+            execution.refresh_count
+        ) {
+          throw new Error(
+            "Condition refresh obligation count mismatch",
+          );
+        }
+
+        const verifiedRefreshRaceIds =
+          new Set<number>();
+
+        for (const race of execution.refresh_races) {
+          const raceId = Number(race.race_id);
+          const auditId = Number(race.audit_id);
+
+          if (
+            !pendingRefreshes.has(raceId) ||
+            pendingRefreshes.get(raceId) !==
+              auditId ||
+            verifiedRefreshRaceIds.has(raceId) ||
+            Date.parse(race.scheduled_start) !==
+              schedules.get(raceId)
+          ) {
+            throw new Error(
+              "Condition refresh obligation identity mismatch",
+            );
+          }
+
+          verifiedRefreshRaceIds.add(raceId);
+        }
+
+        console.info(
+          "[SmartPunt Automatic Condition Change]",
+          {
+            meetingId: preparation.meetingId,
+            previousCondition:
+              preparation.expectedCondition,
+            newCondition:
+              preparation.newCondition,
+            evidenceSnapshotId:
+              evidence.evidenceSnapshotId,
+            updatedRaces:
+              execution.updated_count,
+            protectedRaces:
+              execution.protected_count,
+            refreshRaces:
+              execution.refresh_count,
+            elapsedMs:
+              Date.now() - startedAt,
+          },
+        );
+
+        return response({
+          success: true,
+          mode: conditionMode,
+          status: "APPLIED",
+
+          meetingId: preparation.meetingId,
+          pfMeetingId: preparation.pfMeetingId,
+
+          previousCondition:
+            preparation.expectedCondition,
+
+          newCondition:
+            preparation.newCondition,
+
+          evidenceSnapshotId:
+            evidence.evidenceSnapshotId,
+
+          updated_count:
+            execution.updated_count,
+
+          updated_races:
+            execution.updated_races,
+
+          protected_count:
+            execution.protected_count,
+
+          protected_races:
+            execution.protected_races,
+
+          audit_records:
+            execution.audit_records,
+
+          refresh_count:
+            execution.refresh_count,
+
+          refresh_races:
+            execution.refresh_races,
+
+          refresh_reconciliation_required:
+            execution.refresh_count > 0,
+
+          elapsedMs:
+            Date.now() - startedAt,
+
+          calculator_recalculations: 0,
+          execution_authorised: true,
+        });
+      }
+
       return response({
         success: true,
-        mode: "CONDITION_PREVIEW",
+        mode: conditionMode,
         status: preparation.status,
 
         meetingId: preparation.meetingId,
@@ -404,24 +735,42 @@ export async function POST(request: Request) {
         execution_authorised: false,
       });
 
-    } catch (error) {
+     } catch (error) {
       console.error(
-        "Automatic condition preview failed:",
-        error,
+        `[SmartPunt ${conditionMode}]`,
+        error instanceof Error
+          ? error.message
+          : "Unknown condition maintenance error",
       );
 
       return response(
         {
           success: false,
-          mode: "CONDITION_PREVIEW",
+          mode: conditionMode,
           status: "REVIEW_REQUIRED",
           meetingId: body.meetingId,
-          error: "Condition preparation failed",
-          database_writes: 0,
-          calculator_recalculations: 0,
-          execution_authorised: false,
+
+          error: executionAttempted
+            ? "Condition execution outcome requires reconciliation before retrying"
+            : "Condition preparation failed",
+
+          execution_attempted:
+            executionAttempted,
+
+          reconciliation_required:
+            executionAttempted,
+
+          ...(!executionAttempted
+            ? {
+                database_writes: 0,
+                calculator_recalculations: 0,
+              }
+            : {}),
+
+          execution_authorised:
+            executionAttempted,
         },
-        409,
+        executionAttempted ? 500 : 409,
       );
     }
   }
