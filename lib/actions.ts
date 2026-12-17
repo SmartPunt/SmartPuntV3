@@ -4086,7 +4086,8 @@ async function recordCalculatorTipEvolution({
 type CalculatorSnapshotWriteReason =
   | "initial_publish"
   | "race_day_release"
-  | "approved_live_refresh";
+  | "approved_live_refresh"
+  | "draft_preparation";
 
 async function saveCalculatorPredictionsForRace(
   raceId: number,
@@ -4110,16 +4111,36 @@ async function saveCalculatorPredictionsForRace(
     internalDatabaseClient?: Awaited<ReturnType<typeof createClient>>;
   },
 ) {
-  if (
+   if (
     internalDatabaseClient &&
     (
       !calculationOnly ||
       !excludeScratched ||
-      writeReason !== "approved_live_refresh"
+      (
+        writeReason !== "approved_live_refresh" &&
+        writeReason !== "draft_preparation"
+      )
     )
   ) {
     throw new Error(
       "SmartPunt blocked an invalid internal calculator request.",
+    );
+  }
+
+  if (
+    writeReason === "draft_preparation" &&
+    (
+      !internalDatabaseClient ||
+      !calculationOnly ||
+      !excludeScratched ||
+      saveClassificationSnapshot ||
+      !skipPowerRatingWrite ||
+      !skipTipEvolutionWrite ||
+      !preserveExistingVersion
+    )
+  ) {
+    throw new Error(
+      "SmartPunt blocked an unsafe draft preparation request.",
     );
   }
 
@@ -4223,6 +4244,19 @@ async function saveCalculatorPredictionsForRace(
 
   const meetingIsReleased =
     Boolean(snapshotMeeting.calculator_released_at);
+
+  if (writeReason === "draft_preparation") {
+    if (
+      meetingIsReleased ||
+      String(activeRace.status || "")
+        .trim()
+        .toLowerCase() !== "draft"
+    ) {
+      throw new Error(
+        "SmartPunt draft preparation requires an unpublished race and unreleased meeting.",
+      );
+    }
+  }
 
   const transactionalManualRefreshEnabled =
     process.env.SMARTPUNT_V1_TRANSACTIONAL_MANUAL_REFRESH ===
