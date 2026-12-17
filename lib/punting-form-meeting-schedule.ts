@@ -19,6 +19,7 @@ type VerifiedRaceMapping = {
   race_number: number;
   pf_race_id: string;
   scheduled_start: string;
+  place_terms: string;
 };
 
 function positiveId(value: unknown): string {
@@ -255,7 +256,7 @@ export async function resolvePuntingFormMeetingSchedule(
   } = await supabase
     .from("races")
     .select(
-      "id,meeting_id,race_number,status,published_at,abandoned_at,track_condition",
+      "id,meeting_id,race_number,status,published_at,abandoned_at,track_condition,place_terms",
       { count: "exact" }
     )
     .eq("meeting_id", smartpuntMeetingId)
@@ -345,6 +346,9 @@ export async function resolvePuntingFormMeetingSchedule(
       race.abandoned_at !== null ||
       race.track_condition !==
         meeting.track_condition ||
+      !["win_only", "top_2", "top_3"].includes(
+        race.place_terms
+      ) ||
       localRaceIds.has(raceId) ||
       localRaceNumbers.has(raceNumber)
     ) {
@@ -539,6 +543,7 @@ export async function resolvePuntingFormMeetingSchedule(
       race_number: raceNumber,
       pf_race_id: pfRaceId,
       scheduled_start: schedule.scheduledStartUtc,
+      place_terms: race.place_terms,
     });
   }
 
