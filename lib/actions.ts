@@ -4894,6 +4894,470 @@ function getSmartPuntTipType(runnerId: number) {
 
   await recordPredictionSnapshotSideEffects();
 }
+export async function calculateDraftPredictions(
+  raceId: number,
+  automationSecret: string,
+) {
+  const { createHash, timingSafeEqual } =
+    await import("node:crypto");
+
+  const expectedSecret =
+    process.env.SMARTPUNT_V1_AUTOMATION_SECRET;
+
+  if (
+    !expectedSecret ||
+    expectedSecret.length < 32 ||
+    typeof automationSecret !== "string"
+  ) {
+    throw new Error("Unauthorised draft preparation.");
+  }
+
+  const suppliedHash = createHash("sha256")
+    .update(automationSecret)
+    .digest();
+
+  const expectedHash = createHash("sha256")
+    .update(expectedSecret)
+    .digest();
+
+  if (!timingSafeEqual(suppliedHash, expectedHash)) {
+    throw new Error("Unauthorised draft preparation.");
+  }
+
+  if (
+    process.env.SMARTPUNT_V1_DRAFT_PREPARATION !==
+    "enabled"
+  ) {
+    throw new Error("Draft preparation is disabled.");
+  }
+
+  if (!Number.isSafeInteger(raceId) || raceId <= 0) {
+    throw new Error("Invalid draft race ID.");
+  }
+
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (
+    !url ||
+    !serviceKey ||
+    new URL(url).origin !==
+      "https://fmjzbtnvusbzmdwxzxlu.supabase.co"
+  ) {
+    throw new Error("Invalid V1 database configuration.");
+  }
+
+  const { createClient: createInternalClient } =
+    await import("@supabase/supabase-js");
+
+  const supabase = createInternalClient(
+    url,
+    serviceKey,
+    {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    },
+  );
+
+  // Verify draft race identity.
+
+  const { data: race, error: raceError } =
+    await supabase
+      .from("races")
+      .select(
+        "id, meeting_id, race_number, status, abandoned_at",
+      )
+      .eq("id", raceId)
+      .single();
+
+  if (
+    raceError ||
+    !race ||
+    race.status !== "draft" ||
+    race.abandoned_at !== null
+  ) {
+    throw new Error("Race is not an eligible draft.");
+  }
+
+  const { data: meeting, error: meetingError } =
+    await supabase
+      .from("meetings")
+      .select(
+        "meeting_date, calculator_released_at, abandoned_at",
+      )
+      .eq("id", race.meeting_id)
+      .single();
+
+  if (
+    meetingError ||
+    !meeting ||
+    meeting.calculator_released_at !== null ||
+    meeting.abandoned_at !== null
+  ) {
+    throw new Error("Meeting is not an eligible draft.");
+  }
+
+  // Require explicit Punting Form mappings.
+
+  const {
+    data: meetingMapping,
+    error: meetingMappingError,
+  } = await supabase
+    .from("pf_meeting_map")
+    .select(
+      "pf_meeting_id, smartpunt_meeting_id",
+    )
+    .eq("smartpunt_meeting_id", race.meeting_id)
+    .maybeSingle();
+
+  const {
+    data: raceMapping,
+    error: raceMappingError,
+  } = await supabase
+    .from("pf_race_map")
+    .select(
+      "pf_race_id, pf_meeting_id, smartpunt_race_id",
+    )
+    .eq("smartpunt_race_id", raceId)
+    .maybeSingle();
+
+  if (
+    meetingMappingError ||
+    raceMappingError ||
+    !meetingMapping ||
+    !raceMapping ||
+    !meetingMapping.pf_meeting_id ||
+    !raceMapping.pf_race_id ||
+    String(raceMapping.pf_meeting_id) !==
+      String(meetingMapping.pf_meeting_id)
+  ) {
+    throw new Error(
+      "Unable to verify draft Punting Form mappings.",
+    );
+  }
+
+  const scheduleInput = {
+    raceId,
+    meetingDate: meeting.meeting_date,
+    raceNumber: Number(race.race_number),
+    pfMeetingId: meetingMapping.pf_meeting_id,
+    pfRaceId: raceMapping.pf_race_id,
+  };
+
+  const schedule =
+    await resolvePuntingFormRaceSchedule(
+      scheduleInput,
+    );
+
+  if (
+    schedule.status !== "BEFORE_START" ||
+    String(schedule.pfMeetingId) !==
+      String(meetingMapping.pf_meeting_id) ||
+    String(schedule.pfRaceId) !==
+      String(raceMapping.pf_race_id) ||
+    !schedule.scheduledStartUtc
+  ) {
+    throw new Error(
+      "Draft race schedule could not be verified.",
+    );
+  }
+
+  const scheduledStart =
+    schedule.scheduledStartUtc;
+
+  const scheduledStartMs =
+    Date.parse(scheduledStart);
+
+  if (
+    !Number.isFinite(scheduledStartMs) ||
+    Date.now() >= scheduledStartMs
+  ) {
+    throw new Error("Draft race has commenced.");
+  }
+
+  // Capture the original scoring and prediction states.
+
+  async function readFingerprints() {
+    const scoring = await supabase.rpc(
+      "smartpunt_maintenance_race_fingerprint_v2",
+      { p_race_id: raceId },
+    );
+
+    const predictions = await supabase.rpc(
+      "smartpunt_prediction_state_fingerprint",
+      { p_race_id: raceId },
+    );
+
+    if (
+      scoring.error ||
+      predictions.error ||
+      typeof scoring.data !== "string" ||
+      typeof predictions.data !== "string" ||
+      !/^[a-f0-9]{32}$/.test(scoring.data) ||
+      !/^[a-f0-9]{32}$/.test(predictions.data)
+    ) {
+      throw new Error(
+        "Unable to verify draft fingerprints.",
+      );
+    }
+
+    return {
+      scoring: scoring.data,
+      predictions: predictions.data,
+    };
+  }
+
+  const initialState = await readFingerprints();
+
+  async function verifyDraftGuard() {
+    const { data: guard, error } =
+      await supabase.rpc(
+        "smartpunt_guard_draft_prediction",
+        {
+          p_race_id: raceId,
+          p_expected_fingerprint:
+            initialState.scoring,
+          p_scheduled_start: scheduledStart,
+        },
+      );
+
+    if (
+      error ||
+      !guard ||
+      guard.status !== "PASS" ||
+      Number(guard.race_id) !== raceId ||
+      Number(guard.meeting_id) !==
+        Number(race.meeting_id) ||
+      guard.race_status !== "draft" ||
+      guard.fingerprint !== initialState.scoring ||
+      guard.calculator_released !== false ||
+      guard.publication_authorised !== false ||
+      guard.database_writes !== 0 ||
+      guard.calculator_recalculations !== 0 ||
+      !Number.isSafeInteger(guard.active_runners) ||
+      guard.active_runners < 2
+    ) {
+      throw new Error(
+        error?.message ??
+          "Draft preparation guard rejected the race.",
+      );
+    }
+
+    return guard;
+  }
+
+  const initialGuard = await verifyDraftGuard();
+
+  // Initial preparation must not overwrite predictions.
+
+  const calculatorExisting = await supabase
+    .from("calculator_predictions")
+    .select("id", {
+      count: "exact",
+      head: true,
+    })
+    .eq("race_id", raceId);
+
+  const powerExisting = await supabase
+    .from("power_rating_predictions")
+    .select("id", {
+      count: "exact",
+      head: true,
+    })
+    .eq("race_id", raceId);
+
+  if (
+    calculatorExisting.error ||
+    powerExisting.error ||
+    calculatorExisting.count !== 0 ||
+    powerExisting.count !== 0
+  ) {
+    throw new Error(
+      "Existing draft predictions require reconciliation.",
+    );
+  }
+
+  // Use the existing scoring engine without saving.
+
+  const calculation =
+    await saveCalculatorPredictionsForRace(
+      raceId,
+      {
+        writeReason: "draft_preparation",
+        excludeScratched: true,
+        calculationOnly: true,
+        saveClassificationSnapshot: false,
+        skipPowerRatingWrite: true,
+        skipTipEvolutionWrite: true,
+        preserveExistingVersion: true,
+        internalDatabaseClient: supabase,
+      },
+    );
+
+  if (
+    !calculation ||
+    calculation.raceId !== raceId ||
+    calculation.scoringVersion !== "v7.4" ||
+    !Array.isArray(
+      calculation.calculatorPredictions,
+    ) ||
+    !Array.isArray(
+      calculation.powerRatingPredictions,
+    ) ||
+    calculation.calculatorPredictions.length !==
+      initialGuard.active_runners ||
+    calculation.powerRatingPredictions.length !==
+      initialGuard.active_runners
+  ) {
+    throw new Error(
+      "Incomplete draft calculation payload.",
+    );
+  }
+
+  // Validate both prediction models using the
+  // existing database payload validator.
+
+  const { data: validation, error: validationError } =
+    await supabase.rpc(
+      "smartpunt_validate_refresh_payload",
+      {
+        p_race_id: raceId,
+        p_calculator_predictions:
+          calculation.calculatorPredictions,
+        p_power_predictions:
+          calculation.powerRatingPredictions,
+      },
+    );
+
+  if (
+    validationError ||
+    !validation ||
+    validation.status !== "PASS" ||
+    Number(validation.race_id) !== raceId ||
+    validation.active_runners !==
+      initialGuard.active_runners ||
+    validation.calculator_predictions !==
+      initialGuard.active_runners ||
+    validation.power_predictions !==
+      initialGuard.active_runners ||
+    validation.database_writes !== 0
+  ) {
+    throw new Error(
+      validationError?.message ??
+        "Draft prediction validation failed.",
+    );
+  }
+
+  // Independently verify the Power Rating context.
+
+  if (
+    calculation.powerRatingPredictions.some(
+      (prediction) =>
+        prediction.track_condition !==
+          initialGuard.track_condition ||
+        prediction.meeting_date !==
+          meeting.meeting_date,
+    )
+  ) {
+    throw new Error(
+      "Draft Power Rating context mismatch.",
+    );
+  }
+
+  // Recheck the schedule after calculation.
+
+  const finalSchedule =
+    await resolvePuntingFormRaceSchedule(
+      scheduleInput,
+    );
+
+  if (
+    finalSchedule.status !== "BEFORE_START" ||
+    String(finalSchedule.pfMeetingId) !==
+      String(schedule.pfMeetingId) ||
+    String(finalSchedule.pfRaceId) !==
+      String(schedule.pfRaceId) ||
+    !finalSchedule.scheduledStartUtc ||
+    Date.parse(finalSchedule.scheduledStartUtc) !==
+      scheduledStartMs ||
+    Date.now() >= scheduledStartMs
+  ) {
+    throw new Error(
+      "Draft race schedule changed during calculation.",
+    );
+  }
+
+  const finalGuard = await verifyDraftGuard();
+
+  const finalState = await readFingerprints();
+
+  if (
+    finalState.scoring !== initialState.scoring ||
+    finalState.predictions !==
+      initialState.predictions ||
+    finalGuard.active_runners !==
+      initialGuard.active_runners ||
+    finalGuard.track_condition !==
+      initialGuard.track_condition ||
+    Date.now() >= scheduledStartMs
+  ) {
+    throw new Error(
+      "Draft calculation inputs changed. Retry required.",
+    );
+  }
+
+  // Return the validated calculation.
+  // No prediction saving or publication occurs here.
+
+  return {
+    success: true,
+    mode: "DRAFT_CALCULATION_ONLY",
+    status: "DRAFT_CALCULATION_READY",
+
+    raceId,
+    meetingId: Number(race.meeting_id),
+    meetingDate: meeting.meeting_date,
+
+    pfMeetingId: String(schedule.pfMeetingId),
+    pfRaceId: String(schedule.pfRaceId),
+
+    scheduled_start_utc: scheduledStart,
+
+    scoringVersion: calculation.scoringVersion,
+
+    scoring_fingerprint:
+      initialState.scoring,
+
+    prediction_state_fingerprint:
+      initialState.predictions,
+
+    track_condition:
+      initialGuard.track_condition,
+
+    active_runner_count:
+      initialGuard.active_runners,
+
+    calculatorPredictions:
+      calculation.calculatorPredictions,
+
+    powerRatingPredictions:
+      calculation.powerRatingPredictions,
+
+    calculator_coverage_matches: true,
+    power_coverage_matches: true,
+
+    calculator_released: false,
+    publication_authorised: false,
+    execution_authorised: false,
+
+    database_writes: 0,
+    calculator_recalculations: 1,
+  };
+}
 export async function calculateMaintenancePredictions(
   raceId: number,
   automationSecret: string,
