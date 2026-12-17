@@ -5082,35 +5082,45 @@ export async function calculateDraftPredictions(
   // Capture the original scoring and prediction states.
 
   async function readFingerprints() {
-    const scoring = await supabase.rpc(
-      "smartpunt_maintenance_race_fingerprint_v2",
-      { p_race_id: raceId },
-    );
-
-    const predictions = await supabase.rpc(
-      "smartpunt_prediction_state_fingerprint",
-      { p_race_id: raceId },
-    );
+    const { data: state, error } =
+      await supabase.rpc(
+        "smartpunt_read_prediction_state",
+        {
+          p_race_id: raceId,
+        },
+      );
 
     if (
-      scoring.error ||
-      predictions.error ||
-      typeof scoring.data !== "string" ||
-      typeof predictions.data !== "string" ||
-      !/^[a-f0-9]{32}$/.test(scoring.data) ||
-      !/^[a-f0-9]{32}$/.test(predictions.data)
+      error ||
+      !state ||
+      state.status !== "READY" ||
+      Number(state.race_id) !== raceId ||
+      state.race_status !== "draft" ||
+      state.meeting_date !== meeting.meeting_date ||
+      state.calculator_released !== false ||
+      state.database_writes !== 0 ||
+      state.calculator_recalculations !== 0 ||
+      state.execution_authorised !== false ||
+      typeof state.scoring_fingerprint !== "string" ||
+      typeof state.prediction_state_fingerprint !== "string" ||
+      !/^[a-f0-9]{32}$/.test(
+        state.scoring_fingerprint,
+      ) ||
+      !/^[a-f0-9]{32}$/.test(
+        state.prediction_state_fingerprint,
+      )
     ) {
       throw new Error(
-        "Unable to verify draft fingerprints.",
+        error?.message ??
+          "Unable to verify draft prediction state.",
       );
     }
 
     return {
-      scoring: scoring.data,
-      predictions: predictions.data,
+      scoring: state.scoring_fingerprint,
+      predictions: state.prediction_state_fingerprint,
     };
   }
-
   const initialState = await readFingerprints();
 
   async function verifyDraftGuard() {
