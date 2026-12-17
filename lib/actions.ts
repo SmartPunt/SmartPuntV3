@@ -5096,7 +5096,7 @@ export async function calculateDraftPredictions(
       state.status !== "READY" ||
       Number(state.race_id) !== raceId ||
       state.race_status !== "draft" ||
-      state.meeting_date !== meeting.meeting_date ||
+      state.meeting_date !== meeting?.meeting_date ||
       state.calculator_released !== false ||
       state.database_writes !== 0 ||
       state.calculator_recalculations !== 0 ||
