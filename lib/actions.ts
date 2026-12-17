@@ -5141,7 +5141,7 @@ export async function calculateDraftPredictions(
       guard.status !== "PASS" ||
       Number(guard.race_id) !== raceId ||
       Number(guard.meeting_id) !==
-        Number(race.meeting_id) ||
+        Number(race?.meeting_id) ||
       guard.race_status !== "draft" ||
       guard.fingerprint !== initialState.scoring ||
       guard.calculator_released !== false ||
