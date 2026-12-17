@@ -87,6 +87,26 @@ function providerStartTime(value: unknown): string {
 
   return date.toISOString();
 }
+function providerRaceSnapshot(
+  rows: Record<string, unknown>[]
+): string {
+  const normalised = rows.map((race) => ({
+    race_id: positiveId(race.race_id),
+    meeting_id: positiveId(race.meeting_id),
+    race_number: safePositiveInteger(
+      race.race_number
+    ),
+    start_time_utc: providerStartTime(
+      race.start_time_utc
+    ),
+  }));
+
+  normalised.sort((a, b) =>
+    a.race_id.localeCompare(b.race_id)
+  );
+
+  return JSON.stringify(normalised);
+}
 function perthToday(): string {
   const parts = new Intl.DateTimeFormat("en-AU", {
     timeZone: "Australia/Perth",
@@ -568,8 +588,8 @@ export async function resolvePuntingFormMeetingSchedule(
   );
 
   if (
-    JSON.stringify(finalProviderRaces) !==
-    JSON.stringify(providerRaces)
+    providerRaceSnapshot(finalProviderRaces) !==
+    providerRaceSnapshot(providerRaces)
   ) {
     throw new Error(
       "Provider race set changed during verification."
