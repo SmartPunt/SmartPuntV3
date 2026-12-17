@@ -53,7 +53,39 @@ function meetingDate(value: unknown): string {
 
   return text;
 }
+function providerStartTime(value: unknown): string {
+  if (value instanceof Date) {
+    if (!Number.isFinite(value.getTime())) {
+      throw new Error("Invalid provider start time.");
+    }
 
+    return value.toISOString();
+  }
+
+  if (typeof value !== "string") {
+    throw new Error("Missing provider start time.");
+  }
+
+  const text = value.trim();
+
+  if (!/(Z|[+-]\d{2}(?::?\d{2})?)$/i.test(text)) {
+    throw new Error(
+      "Provider start time has no explicit timezone."
+    );
+  }
+
+  const date = new Date(
+    text
+      .replace(" ", "T")
+      .replace(/([+-]\d{2})$/, "$1:00")
+  );
+
+  if (!Number.isFinite(date.getTime())) {
+    throw new Error("Invalid provider start time.");
+  }
+
+  return date.toISOString();
+}
 function perthToday(): string {
   const parts = new Intl.DateTimeFormat("en-AU", {
     timeZone: "Australia/Perth",
@@ -489,6 +521,16 @@ export async function resolvePuntingFormMeetingSchedule(
     ) {
       throw new Error(
         "Race schedule is not eligible."
+      );
+    }
+
+    if (
+      providerStartTime(
+        providerRace.start_time_utc
+      ) !== schedule.scheduledStartUtc
+    ) {
+      throw new Error(
+        "Individual race schedule differs from provider meeting snapshot."
       );
     }
 
