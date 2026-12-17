@@ -97,8 +97,7 @@ export async function resolvePuntingFormMeetingSchedule(
   } = await supabase
     .from("meetings")
     .select(
-      "id,meeting_date,track_condition," +
-      "abandoned_at,calculator_released_at"
+      "id,meeting_date,track_condition,abandoned_at,calculator_released_at"
     )
     .eq("id", smartpuntMeetingId)
     .maybeSingle();
