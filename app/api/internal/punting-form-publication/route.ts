@@ -329,12 +329,7 @@ export async function POST(request: Request) {
         "smartpunt_automatic_publication_audit",
       )
       .select(
-        "id,smartpunt_meeting_id," +
-        "meeting_preparation_fingerprint," +
-        "published_at,calculator_released_at," +
-        "notification_status,vault_status," +
-        "tip_evolution_status," +
-        "cache_revalidation_status",
+        "id,smartpunt_meeting_id,meeting_preparation_fingerprint,published_at,calculator_released_at,notification_status,vault_status,tip_evolution_status,cache_revalidation_status",
       )
       .eq(
         "smartpunt_meeting_id",
