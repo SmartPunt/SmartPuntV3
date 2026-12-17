@@ -30,4 +30,5 @@ jobs:
         run: |
           node --test \
             tests/condition-execution-safety.test.cjs \
-            tests/draft-preparation-safety.test.cjs
+            tests/draft-preparation-safety.test.cjs \
+            tests/automatic-publication-safety.test.cjs
