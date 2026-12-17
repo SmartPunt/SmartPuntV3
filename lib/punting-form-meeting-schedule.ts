@@ -223,8 +223,7 @@ export async function resolvePuntingFormMeetingSchedule(
   } = await supabase
     .from("races")
     .select(
-      "id,meeting_id,race_number,status," +
-      "published_at,abandoned_at,track_condition",
+      "id,meeting_id,race_number,status,published_at,abandoned_at,track_condition",
       { count: "exact" }
     )
     .eq("meeting_id", smartpuntMeetingId)
