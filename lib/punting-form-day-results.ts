@@ -7,7 +7,7 @@ import { v2Rows } from "@/lib/v2-explorer";
 import { settleRaceRunnersAction } from "@/lib/actions";
 
 type Row = Record<string, any>;
-type Database = ReturnType<typeof createClient>;
+type Database = Awaited<ReturnType<typeof adminDatabase>>;
 
 type ResultRow = {
   id: number;
