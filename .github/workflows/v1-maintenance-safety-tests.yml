@@ -32,4 +32,5 @@ jobs:
             tests/condition-execution-safety.test.cjs \
             tests/draft-preparation-safety.test.cjs \
             tests/automatic-publication-safety.test.cjs \
-            tests/meeting-schedule-safety.test.cjs
+            tests/meeting-schedule-safety.test.cjs \
+            tests/scratching-evidence-safety.test.cjs
