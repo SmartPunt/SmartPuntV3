@@ -434,9 +434,14 @@ check(
   finishers.length > 0 &&
     finishers.every(
       (runner, index) =>
-        runner.position === index + 1
+        runner.position === index + 1 ||
+        (
+          index > 0 &&
+          runner.position ===
+            finishers[index - 1].position
+        )
     ),
-  "Invalid finishing order or dead heat: manual review required"
+  "Invalid finishing order: manual review required"
 );
 
   return { officialTime, rows };
@@ -669,10 +674,99 @@ async function prepareRace(
         ? "top_2"
         : "top_3";
 
-  check(
-    race.place_terms === placeTerms,
-    "Place terms require review"
+check(
+  race.place_terms === placeTerms,
+  "Place terms require review"
+);
+
+// Identify genuine dead heats, excluding non-finishers.
+
+const positionCounts = new Map<number, number>();
+
+for (const runner of latest.rows) {
+  if (runner.position === 99) continue;
+
+  positionCounts.set(
+    runner.position,
+    (positionCounts.get(runner.position) ?? 0) + 1
   );
+}
+
+const hasDeadHeat = [...positionCounts.values()]
+  .some((count) => count > 1);
+
+const placeLimit =
+  placeTerms === "win_only"
+    ? 1
+    : placeTerms === "top_2"
+      ? 2
+      : 3;
+
+// A shared win or a dead heat crossing the final paid
+// place can require adjusted returns.
+
+const payoutDeadHeat = [...positionCounts.entries()]
+  .some(
+    ([position, count]) =>
+      count > 1 &&
+      (
+        position === 1 ||
+        (
+          position <= placeLimit &&
+          position + count - 1 > placeLimit
+        )
+      )
+  );
+
+// Protect recorded returns until dead-heat payout
+// calculations have been independently verified.
+
+if (payoutDeadHeat) {
+  const linkedRecords = await Promise.all([
+    read(
+      db
+        .from("smartpunt_calculator_tips")
+        .select("id")
+        .eq("race_id", raceId)
+        .limit(1)
+    ),
+    read(
+      db
+        .from("suggested_tips")
+        .select("id")
+        .eq("race_id", raceId)
+        .limit(1)
+    ),
+    read(
+      db
+        .from("maverick_exotic_tips")
+        .select("id")
+        .eq("race_id", raceId)
+        .limit(1)
+    ),
+    read(
+      db
+        .from("user_bets")
+        .select("id")
+        .eq("race_id", raceId)
+        .limit(1)
+    ),
+    read(
+      db
+        .from("fortune_five_legs")
+        .select("id")
+        .eq("race_id", raceId)
+        .limit(1)
+    ),
+  ]);
+
+  check(
+    linkedRecords.every(
+      (records) => records.length === 0
+    ),
+    "Dead heat affects recorded returns — payout review required"
+  );
+}
 
   const mappings = await read(
     db
@@ -884,8 +978,14 @@ async function prepareRace(
     raceNumber,
     status: "READY",
 reason: rows.some((runner) => runner.position === 99)
-  ? "Non-finisher — official DNF confirmation required"
-  : "Verified against two observations",
+  ? (
+      hasDeadHeat
+        ? "Dead heat verified — official DNF confirmation required"
+        : "Non-finisher — official DNF confirmation required"
+    )
+  : hasDeadHeat
+    ? "Dead heat verified against two observations"
+    : "Verified against two observations",
     start: new Date(start).toISOString(),
     fingerprint,
     placeTerms,
