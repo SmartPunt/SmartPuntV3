@@ -13546,18 +13546,30 @@ const activeUpdates = updates.filter(
   (update) => scratchedMap.get(update.id) !== true,
 );
 
+const allowBulkDnf =
+  bulkExpectedField !== null &&
+  formData.get("bulk_confirmed_dnf") === "true";
+
 const invalidFinish = activeUpdates.find(
   (update) =>
     update.finishing_position === null ||
     !Number.isInteger(update.finishing_position) ||
     update.finishing_position < 1 ||
-    update.finishing_position > activeRunnerCount,
+    (
+      update.finishing_position > activeRunnerCount &&
+      !(
+        allowBulkDnf &&
+        update.finishing_position === 99
+      )
+    ),
 );
 
 if (invalidFinish) {
   return {
     success: false,
-    error: `Finishing positions must be whole numbers from 1 to ${activeRunnerCount}.`,
+    error: allowBulkDnf
+      ? `Finishing positions must be whole numbers from 1 to ${activeRunnerCount}, or 99 for a confirmed non-finisher.`
+      : `Finishing positions must be whole numbers from 1 to ${activeRunnerCount}.`,
   };
 }
 
