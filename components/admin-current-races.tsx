@@ -1,6 +1,7 @@
 "use client";
 
 import { saturdayCandidates } from "@/lib/saturday-settlement-data";
+import AdminBulkRaceResults from "@/components/admin-bulk-race-results";
 import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { signOutAction } from "@/lib/actions";
@@ -1675,7 +1676,9 @@ function handleStartRaceDay(meeting: Meeting) {
   return (
     <div className="min-h-screen bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.15),transparent_25%),linear-gradient(180deg,#0a0a0a_0%,#18181b_50%,#020617_100%)] text-white">
       <div className="mx-auto max-w-7xl p-4 lg:p-8">
-        {isAdmin && saturdayAvailable.length > 0 && (
+{isAdmin && <AdminBulkRaceResults />}
+
+{isAdmin && saturdayAvailable.length > 0 && (
           <section className="mb-6 rounded-2xl border border-amber-400/30 bg-black p-4">
             <h2 className="font-bold text-amber-300">
               Saturday 28 November — settlement review
