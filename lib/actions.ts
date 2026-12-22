@@ -13223,7 +13223,7 @@ export async function settleRaceRunnersAction(
     const { data: settlementRace, error: settlementRaceError } =
       await supabase
         .from("races")
-        .select("id, status, abandoned_at")
+.select("id, status, abandoned_at, meeting_id, updated_at, place_terms")
         .eq("id", raceId)
         .single();
 
@@ -13248,7 +13248,7 @@ export async function settleRaceRunnersAction(
     const { data: raceRunners, error: runnersError } = await supabase
       .from("race_runners")
 .select(
-  "id, race_id, horse_id, scratched, form_last_6, track_form_last_6, distance_form_last_6, finishing_position, starting_price, settled_at",
+  "id, race_id, horse_id, runner_number, scratched, updated_at, form_last_6, track_form_last_6, distance_form_last_6, finishing_position, starting_price, settled_at",
 )
       .eq("race_id", raceId);
 
@@ -13256,7 +13256,45 @@ export async function settleRaceRunnersAction(
       return { success: false, error: runnersError.message };
     }
 
-    const previouslyResultedRunner = (raceRunners || []).find(
+const bulkExpectedField = formData.get(
+  "bulk_expected_field"
+);
+
+if (bulkExpectedField !== null) {
+  const currentBulkField = JSON.stringify({
+    race: [
+      Number(settlementRace.id),
+      Number(settlementRace.meeting_id),
+      settlementRace.updated_at,
+      settlementRace.place_terms,
+    ],
+
+    runners: [...(raceRunners || [])]
+      .sort(
+        (a, b) => Number(a.id) - Number(b.id)
+      )
+      .map((runner) => [
+        Number(runner.id),
+        Number(runner.horse_id),
+        Number(runner.runner_number),
+        runner.scratched,
+        runner.updated_at,
+      ]),
+  });
+
+  if (
+    typeof bulkExpectedField !== "string" ||
+    bulkExpectedField !== currentBulkField
+  ) {
+    return {
+      success: false,
+      error:
+        "Bulk settlement refused. Race or runner field changed after approval.",
+    };
+  }
+}
+
+const previouslyResultedRunner = (raceRunners || []).find(
       (runner) =>
         runner.settled_at !== null ||
         runner.finishing_position !== null ||
