@@ -386,10 +386,11 @@ function readResult(
 
       const position = id(r.position);
 
-      check(
-        position <= race.runners.length,
-        "Non-standard finishing position"
-      );
+check(
+  position === 99 ||
+    position <= race.runners.length,
+  "Non-standard finishing position"
+);
 
       check(
         name(r.runner),
@@ -417,15 +418,26 @@ function readResult(
       margin: unknown;
     }>;
 
-  check(
-    new Set(rows.map((r) => r.pfRunnerId)).size ===
-      rows.length &&
-      new Set(rows.map((r) => r.tab)).size ===
-        rows.length &&
-      new Set(rows.map((r) => r.position)).size ===
-        rows.length,
-    "Duplicate identity or dead heat: manual review required"
-  );
+check(
+  new Set(rows.map((r) => r.pfRunnerId)).size ===
+    rows.length &&
+    new Set(rows.map((r) => r.tab)).size ===
+      rows.length,
+  "Duplicate runner identity: manual review required"
+);
+
+const finishers = rows
+  .filter((r) => r.position !== 99)
+  .sort((a, b) => a.position - b.position);
+
+check(
+  finishers.length > 0 &&
+    finishers.every(
+      (runner, index) =>
+        runner.position === index + 1
+    ),
+  "Invalid finishing order or dead heat: manual review required"
+);
 
   return { officialTime, rows };
 }
@@ -871,7 +883,9 @@ async function prepareRace(
     raceId,
     raceNumber,
     status: "READY",
-    reason: "Verified against two observations",
+reason: rows.some((runner) => runner.position === 99)
+  ? "Non-finisher — official DNF confirmation required"
+  : "Verified against two observations",
     start: new Date(start).toISOString(),
     fingerprint,
     placeTerms,
@@ -988,7 +1002,8 @@ export async function executeBulkResultRace(
   meetingId: number,
   raceId: number,
   date: string,
-  fingerprint: string
+  fingerprint: string,
+  confirmedDnf: boolean = false
 ) {
   let attempted = false;
 
@@ -1033,7 +1048,20 @@ export async function executeBulkResultRace(
       "Race or evidence changed since preview"
     );
 
-    const form = new FormData();
+const hasDnf = ready.rows.some(
+  (runner) => runner.position === 99
+);
+
+check(
+  !hasDnf || confirmedDnf === true,
+  "Official non-finisher confirmation required"
+);
+
+const form = new FormData();
+
+if (hasDnf) {
+  form.set("bulk_confirmed_dnf", "true");
+}
 
     form.set("race_id", String(raceId));
 
