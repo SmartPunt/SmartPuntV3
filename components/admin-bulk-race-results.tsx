@@ -133,7 +133,27 @@ export default function AdminBulkRaceResults() {
       "\n\nExisting predictions will not be recalculated."
     );
 
-    if (!confirmed) return;
+if (!confirmed) return;
+
+const nonFinishers = ready.flatMap((race) =>
+  (race.rows ?? [])
+    .filter((runner) => runner.position === 99)
+    .map(
+      (runner) =>
+        `Race ID ${race.raceId} — Runner No. ${runner.tab}`
+    )
+);
+
+const confirmedDnf =
+  nonFinishers.length > 0 &&
+  window.confirm(
+    "Please confirm that the following runners officially started but FAILED TO FINISH, and were not scratched or declared non-runners:\n\n" +
+      nonFinishers.join("\n")
+  );
+
+if (nonFinishers.length > 0 && !confirmedDnf) {
+  return;
+}
 
     const approved = [...ready].sort((a, b) =>
       String(a.start).localeCompare(
@@ -151,12 +171,13 @@ export default function AdminBulkRaceResults() {
 
         addLog(`${label}: settling...`);
 
-        const result = await executeBulkResultRace(
-          race.meetingId,
-          race.raceId,
-          date,
-          race.fingerprint || ""
-        );
+const result = await executeBulkResultRace(
+  race.meetingId,
+  race.raceId,
+  date,
+  race.fingerprint || "",
+  confirmedDnf
+);
 
         if (!result.success) {
           if (result.attempted) {
@@ -344,9 +365,11 @@ export default function AdminBulkRaceResults() {
                   )
                   .map((runner) => (
                     <div key={runner.id}>
-                      {runner.position === null
-                        ? "SCR"
-                        : runner.position}
+{runner.position === null
+  ? "SCR"
+  : runner.position === 99
+    ? "DNF"
+    : runner.position}
                       {" — "}
                       {runner.tab}. {runner.name}
                       {runner.sp !== null
