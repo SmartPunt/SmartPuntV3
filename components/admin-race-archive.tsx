@@ -456,7 +456,9 @@ export default function RaceArchivePage({
                                                       : "rose"
                                                 }
                                               >
-                                                Fin: {runner.finishing_position}
+Fin: {Number(runner.finishing_position) === 99
+  ? "DNF"
+  : runner.finishing_position}
                                               </Badge>
                                             ) : (
                                               <Badge tone="slate">Fin: —</Badge>
