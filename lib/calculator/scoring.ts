@@ -691,7 +691,9 @@ function scoreRecentForm(historyRuns: HistoryRun[]) {
     const pos = run.finishing_position;
     if (pos === null || pos === undefined) return;
 
-    lastThree.push(Number(pos));
+lastThree.push(
+  Number(pos) === 99 ? 10 : Number(pos)
+);
 
     const recencyWeight = index === 0 ? 1.2 : index === 1 ? 1.05 : 1;
 
@@ -737,9 +739,15 @@ function scoreConsistency(historyRuns: HistoryRun[], importedForm?: string | nul
 
   const importedRuns = parseImportedFormString(importedForm);
 
-  const positions = recent.length
-    ? recent.map((run) => Number(run.finishing_position))
-    : importedRuns;
+const positions = recent.length
+  ? recent.map((run) => {
+      const position = Number(run.finishing_position);
+
+      // Represent DNF consistently with the existing
+      // imported form convention of 0 (poor run).
+      return position === 99 ? 10 : position;
+    })
+  : importedRuns;
 
   if (!positions.length) return 50;
 
@@ -1563,7 +1571,9 @@ export function formatFormLine(historyRuns: HistoryRun[]) {
     .slice(0, 5)
     .map((run) => {
       if (run.finishing_position === null || run.finishing_position === undefined) return "—";
-      return String(run.finishing_position);
+return Number(run.finishing_position) === 99
+  ? "DNF"
+  : String(run.finishing_position);
     })
     .join(" • ");
 }
