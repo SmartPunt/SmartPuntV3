@@ -283,9 +283,19 @@ export async function resolvePuntingFormScratchingEvidence(
   const matches = payload.filter(
     (record) =>
       isRecord(record) &&
-      String(record.meetingId) === pfMeetingId &&
-      String(record.raceId) === pfRaceId &&
-      String(record.runnerId) === pfRunnerId
+      (
+        (
+          String(record.raceId) === pfRaceId &&
+          String(record.runnerId) === pfRunnerId
+        ) ||
+        (
+          String(record.meetingId) === pfMeetingId &&
+          String(record.raceNo) ===
+            String(input.raceNumber) &&
+          String(record.tabNo) ===
+            String(input.runnerNumber)
+        )
+      )
   );
 
   if (matches.length === 0) {
@@ -304,6 +314,7 @@ export async function resolvePuntingFormScratchingEvidence(
 
   if (
     !isRecord(evidence) ||
+    String(evidence.meetingId) !== pfMeetingId ||
     String(evidence.meetingDate) !==
       providerDate(input.meetingDate) ||
     String(evidence.raceNo) !==
@@ -316,6 +327,72 @@ export async function resolvePuntingFormScratchingEvidence(
     );
   }
 
+  const exactIdentity =
+    String(evidence.raceId) === pfRaceId &&
+    String(evidence.runnerId) === pfRunnerId;
+
+  const zeroIdentity =
+    String(evidence.raceId) === "0" &&
+    String(evidence.runnerId) === "0";
+
+  if (!exactIdentity && !zeroIdentity) {
+    throw new Error(
+      "Scratching provider identity mismatch."
+    );
+  }
+
+  // Resolve the alternative provider identity independently
+  // against the warehouse race number and TAB number.
+  // Never replace the original provider evidence.
+
+  if (zeroIdentity) {
+    const [matchedRaces, matchedRunners] =
+      await Promise.all([
+        readRows("races", {
+          select: "race_id,meeting_id,race_number",
+          filters: {
+            meeting_id: pfMeetingId,
+            race_number: String(input.raceNumber),
+          },
+          limit: 2,
+        }),
+        readRows("runners", {
+          select: "race_id,runner_id,tab_number",
+          filters: {
+            race_id: pfRaceId,
+            tab_number: String(input.runnerNumber),
+          },
+          limit: 2,
+        }),
+      ]);
+
+    if (
+      matchedRaces.length !== 1 ||
+      matchedRunners.length !== 1
+    ) {
+      throw new Error(
+        "Ambiguous or missing zero-ID scratching identity."
+      );
+    }
+
+    const matchedRace = matchedRaces[0];
+    const matchedRunner = matchedRunners[0];
+
+    if (
+      positiveId(matchedRace.meeting_id) !== pfMeetingId ||
+      positiveId(matchedRace.race_id) !== pfRaceId ||
+      String(matchedRace.race_number) !==
+        String(input.raceNumber) ||
+      positiveId(matchedRunner.race_id) !== pfRaceId ||
+      positiveId(matchedRunner.runner_id) !== pfRunnerId ||
+      String(matchedRunner.tab_number) !==
+        String(input.runnerNumber)
+    ) {
+      throw new Error(
+        "Zero-ID scratching warehouse identity mismatch."
+      );
+    }
+  }
   // Recheck the schedule immediately before returning.
 
   const finalSchedule =
