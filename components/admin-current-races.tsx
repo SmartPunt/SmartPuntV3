@@ -1676,7 +1676,20 @@ function handleStartRaceDay(meeting: Meeting) {
   return (
     <div className="min-h-screen bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.15),transparent_25%),linear-gradient(180deg,#0a0a0a_0%,#18181b_50%,#020617_100%)] text-white">
       <div className="mx-auto max-w-7xl p-4 lg:p-8">
-{isAdmin && <AdminBulkRaceResults />}
+{isAdmin && (
+  <>
+    <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
+      <Link
+        href="/admin/punting-form-import"
+        className="rounded-2xl border border-amber-300/30 bg-amber-400/10 px-4 py-2 text-sm font-semibold text-amber-200 transition hover:bg-amber-400/20"
+      >
+        Import from Punting Form
+      </Link>
+    </div>
+
+    <AdminBulkRaceResults />
+  </>
+)}
 
 {isAdmin && saturdayAvailable.length > 0 && (
           <section className="mb-6 rounded-2xl border border-amber-400/30 bg-black p-4">
