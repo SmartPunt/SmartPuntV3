@@ -5,6 +5,11 @@ import { v2Rows } from "@/lib/v2-explorer";
 import { translateMeeting } from "./translate";
 import { attachEvidence } from "./evidence";
 
+import {
+  recoveryPerthDate,
+  verifyRecoveryProgramme,
+} from "./recovery-evidence";
+
 export async function processPuntingFormMeeting(
   meetingId: string,
   validateOnly: boolean,
@@ -12,9 +17,29 @@ export async function processPuntingFormMeeting(
   automated = false,
   scheduled = false,
   repair = false,
-  rollbackTest = false
+  rollbackTest = false,
+  sameDayRecovery = false
 ) {
   try {
+
+    if (
+      sameDayRecovery &&
+      (
+        !automated ||
+        !scheduled ||
+        repair ||
+        rollbackTest ||
+        (
+          !validateOnly &&
+          process.env.SMARTPUNT_V1_SAME_DAY_RECOVERY
+            !== "enabled"
+        )
+      )
+    ) {
+      throw new Error(
+        "Same-day recovery not authorised"
+      );
+    }
     if (rollbackTest && (!repair || !validateOnly)) {
       throw new Error("Invalid runner repair test mode");
     }
@@ -125,9 +150,15 @@ export async function processPuntingFormMeeting(
         );
       }
 
-      if (meetingDate <= todayPerth) {
+      if (
+        sameDayRecovery
+          ? meetingDate !== todayPerth
+          : meetingDate <= todayPerth
+      ) {
         throw new Error(
-          "AUTOMATION_INELIGIBLE: Same-day or past meeting"
+          sameDayRecovery
+            ? "AUTOMATION_INELIGIBLE: Recovery requires today's meeting"
+            : "AUTOMATION_INELIGIBLE: Same-day or past meeting"
         );
       }
 
@@ -169,6 +200,28 @@ export async function processPuntingFormMeeting(
       races,
       runners
     );
+
+    const recoverySchedules = sameDayRecovery
+      ? verifyRecoveryProgramme(
+          meetingId,
+          base.meeting.meeting_date,
+          races,
+          runners,
+          (
+            await v2Rows(
+              "api_response_snapshots",
+              {
+                filters: {
+                  endpoint: "fields",
+                  meeting_id: meetingId,
+                },
+                order: "saved_at_utc.desc,id.desc",
+                limit: 1,
+              }
+            )
+          )[0]
+        )
+      : null;
 
     const [scratchings, conditions] = await Promise.all(
       ["scratchings", "conditions"].map((endpoint) =>
@@ -233,6 +286,42 @@ export async function processPuntingFormMeeting(
     }
 
 const now = Date.now();
+
+if (sameDayRecovery) {
+
+  if (
+    preview.meeting.track_condition_provisional
+      !== false
+  ) {
+    throw new Error(
+      "AUTOMATION_DEFERRED: Recovery requires confirmed track condition"
+    );
+  }
+
+  for (const timestamp of [
+    preview.meeting.scratchings_collected_utc,
+    preview.meeting.conditions_collected_utc,
+  ]) {
+
+    const collected = Date.parse(
+      String(timestamp)
+    );
+
+    const age = now - collected;
+
+    if (
+      !Number.isFinite(collected) ||
+      age < 0 ||
+      age > 60 * 60 * 1000 ||
+      recoveryPerthDate(new Date(collected))
+        !== preview.meeting.meeting_date
+    ) {
+      throw new Error(
+        "AUTOMATION_DEFERRED: Recovery requires current scratchings and conditions"
+      );
+    }
+  }
+}
 
 if (!validateOnly || repair) {
   const maxEvidenceAgeMs = 24 * 60 * 60 * 1000;
@@ -466,24 +555,33 @@ const supabase = createClient(url, serviceKey, {
   },
 });
 
-const importFunction = rollbackTest
-  ? "smartpunt_test_runner_repair"
-  : repair
-    ? "smartpunt_repair_mapped_runners"
-    : scheduled && !validateOnly
-      ? "smartpunt_import_new_mapped_meeting"
-      : "smartpunt_import_mapped_meeting";
+const importFunction = sameDayRecovery
+  ? "smartpunt_import_same_day_mapped_meeting"
+  : rollbackTest
+    ? "smartpunt_test_runner_repair"
+    : repair
+      ? "smartpunt_repair_mapped_runners"
+      : scheduled && !validateOnly
+        ? "smartpunt_import_new_mapped_meeting"
+        : "smartpunt_import_mapped_meeting";
 
-const rpcPayload = rollbackTest
+const rpcPayload = sameDayRecovery
   ? {
       p_meeting: meetingPayload,
-      p_races: repairRacePayload,
-    }
-  : {
-      p_meeting: meetingPayload,
-      p_races: repairRacePayload,
+      p_races: racePayload,
+      p_race_schedules: recoverySchedules,
       p_validate_only: validateOnly,
-    };
+    }
+  : rollbackTest
+    ? {
+        p_meeting: meetingPayload,
+        p_races: repairRacePayload,
+      }
+    : {
+        p_meeting: meetingPayload,
+        p_races: repairRacePayload,
+        p_validate_only: validateOnly,
+      };
 
 const { data, error } = await supabase.rpc(
   importFunction,
