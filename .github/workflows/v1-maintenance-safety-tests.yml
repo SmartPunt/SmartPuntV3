@@ -34,7 +34,8 @@ jobs:
             tests/automatic-publication-safety.test.cjs \
             tests/meeting-schedule-safety.test.cjs \
             tests/scratching-evidence-safety.test.cjs \
-                      tests/import-scratching-evidence-safety.test.cjs
-                - name: Run same-day recovery safety tests
+            tests/import-scratching-evidence-safety.test.cjs
+
+      - name: Run same-day recovery safety tests
         run: |
           node --test tests/same-day-recovery-safety.test.cjs
