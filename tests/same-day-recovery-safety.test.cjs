@@ -97,6 +97,8 @@ function loadFile(
       },
 
       Date: FixedDate,
+      Error,
+      URL,
 
       console: {
         info() {},
