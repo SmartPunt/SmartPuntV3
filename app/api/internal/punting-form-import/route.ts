@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { createHash, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  timingSafeEqual,
+} from "node:crypto";
 
 import {
   processPuntingFormMeeting,
@@ -37,6 +40,7 @@ function authorised(request: Request): boolean {
 }
 
 export async function POST(request: Request) {
+
   if (!authorised(request)) {
     return NextResponse.json(
       {
@@ -61,6 +65,7 @@ export async function POST(request: Request) {
   }
 
   try {
+
     const body = await request.json();
 
     if (
@@ -69,7 +74,11 @@ export async function POST(request: Request) {
       Array.isArray(body) ||
       !["validate", "import"].includes(body.mode) ||
       typeof body.meetingId !== "string" ||
-      !/^[1-9]\d{0,17}$/.test(body.meetingId)
+      !/^[1-9]\d{0,17}$/.test(body.meetingId) ||
+      (
+        body.recovery !== undefined &&
+        typeof body.recovery !== "boolean"
+      )
     ) {
       return NextResponse.json(
         {
@@ -80,9 +89,31 @@ export async function POST(request: Request) {
       );
     }
 
-    const validateOnly = body.mode === "validate";
+    const validateOnly =
+      body.mode === "validate";
+
+    const sameDayRecovery =
+      body.recovery === true;
+
+    const automaticRequest =
+      body.automatic === true;
+
+    // Recovery is only available to the
+    // authenticated automation controller.
+
+    if (sameDayRecovery && !automaticRequest) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Automatic request required for same-day recovery",
+        },
+        { status: 400 }
+      );
+    }
 
     if (!validateOnly) {
+
       const allowedMeetingIds = new Set(
         (
           process.env.SMARTPUNT_V1_ALLOWED_IMPORT_MEETING_IDS ??
@@ -91,17 +122,18 @@ export async function POST(request: Request) {
         )
           .split(",")
           .map((id) => id.trim())
-          .filter((id) => /^[1-9]\d{0,17}$/.test(id))
+          .filter(
+            (id) => /^[1-9]\d{0,17}$/.test(id)
+          )
       );
 
       const automaticImportEnabled =
-        process.env.SMARTPUNT_V1_AUTO_IMPORT === "enabled";
-
-      const automaticRequest =
-        body.automatic === true;
+        process.env.SMARTPUNT_V1_AUTO_IMPORT
+          === "enabled";
 
       const controlledMeetingId = (
-        process.env.SMARTPUNT_V1_CONTROLLED_MEETING_ID ?? ""
+        process.env.SMARTPUNT_V1_CONTROLLED_MEETING_ID
+          ?? ""
       ).trim();
 
       if (
@@ -112,7 +144,8 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             success: false,
-            error: "Invalid server-side controlled meeting configuration",
+            error:
+              "Invalid server-side controlled meeting configuration",
           },
           { status: 503 }
         );
@@ -127,6 +160,28 @@ export async function POST(request: Request) {
           {
             success: false,
             error: "Conflicting automatic import modes",
+          },
+          { status: 503 }
+        );
+      }
+
+      // Recovery requires its own activation
+      // as well as normal automatic import mode.
+
+      if (
+        sameDayRecovery &&
+        (
+          !automaticImportEnabled ||
+          controlledMeetingId ||
+          process.env.SMARTPUNT_V1_SAME_DAY_RECOVERY
+            !== "enabled"
+        )
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Same-day recovery execution is not enabled",
           },
           { status: 503 }
         );
@@ -152,14 +207,19 @@ export async function POST(request: Request) {
         );
       }
 
+      const requiredConfirmation =
+        sameDayRecovery
+          ? "RECOVER_SAME_DAY_DRAFT_RACES_ONLY"
+          : "CREATE_DRAFT_RACES_ONLY";
+
       if (
-        body.confirmation !==
-        "CREATE_DRAFT_RACES_ONLY"
+        body.confirmation !== requiredConfirmation
       ) {
         return NextResponse.json(
           {
             success: false,
-            error: "Permanent import confirmation missing",
+            error:
+              "Permanent import confirmation missing",
           },
           { status: 400 }
         );
@@ -171,15 +231,24 @@ export async function POST(request: Request) {
       validateOnly,
       actorId,
       true,
-      body.automatic === true
+      automaticRequest,
+      false,
+      false,
+      sameDayRecovery
     );
+
+    const automationMode = sameDayRecovery
+      ? validateOnly
+        ? "SAME_DAY_RECOVERY_VALIDATION_ONLY"
+        : "SAME_DAY_RECOVERY_DRAFT_IMPORT"
+      : validateOnly
+        ? "VALIDATION_ONLY"
+        : "CONTROLLED_DRAFT_IMPORT";
 
     return NextResponse.json(
       {
         ...result,
-        automation_mode: validateOnly
-          ? "VALIDATION_ONLY"
-          : "CONTROLLED_DRAFT_IMPORT",
+        automation_mode: automationMode,
         provider_meeting_id: body.meetingId,
       },
       {
@@ -189,7 +258,9 @@ export async function POST(request: Request) {
         },
       }
     );
+
   } catch (error) {
+
     console.error(
       "Automation request failed",
       error
