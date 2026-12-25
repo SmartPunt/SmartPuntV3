@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import {
@@ -13,14 +13,45 @@ type Preview = Awaited<
   ReturnType<typeof previewBulkResultMeeting>
 >[number];
 
+function perthDate() {
+  const parts = new Intl.DateTimeFormat("en-AU", {
+    timeZone: "Australia/Perth",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const part = (type: string) =>
+    parts.find((p) => p.type === type)?.value;
+
+  return (
+    part("year") +
+    "-" +
+    part("month") +
+    "-" +
+    part("day")
+  );
+}
+
 export default function AdminBulkRaceResults() {
   const router = useRouter();
 
+  const [today, setToday] = useState("");
   const [date, setDate] = useState("");
+  const [previewedDate, setPreviewedDate] =
+    useState("");
+
   const [races, setRaces] = useState<Preview[]>([]);
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
+
+  useEffect(() => {
+    const currentDate = perthDate();
+
+    setToday(currentDate);
+    setDate(currentDate);
+  }, []);
 
   const ready = races.filter(
     (r) => r.status === "READY"
@@ -50,18 +81,52 @@ export default function AdminBulkRaceResults() {
     ]);
   }
 
-  async function handlePreview() {
+  function handleDateChange(selectedDate: string) {
     if (busy || blocked) return;
+
+    setDate(selectedDate);
+
+    // Previous approvals must not carry over
+    // to another racing date.
+    setPreviewedDate("");
+    setRaces([]);
+    setLog([]);
+  }
+
+  async function handlePreview() {
+    if (busy || blocked || !date) return;
+
+    const requestedDate = date;
+
+    if (requestedDate > perthDate()) {
+      setLog([
+        "Future racing dates cannot be settled.",
+      ]);
+      return;
+    }
 
     setBusy(true);
     setRaces([]);
     setLog([]);
-    setDate("");
+    setPreviewedDate("");
 
     try {
-      const day = await listBulkResultMeetings();
+      const day = await listBulkResultMeetings(
+        requestedDate
+      );
 
-      setDate(day.date);
+      if (day.date !== requestedDate) {
+        throw new Error(
+          "Racing date mismatch. Run a fresh preview."
+        );
+      }
+
+      if (day.meetings.length === 0) {
+        addLog(
+          `No SmartPunt meetings found for ${requestedDate}.`
+        );
+        return;
+      }
 
       for (const meeting of day.meetings) {
         addLog(
@@ -102,6 +167,8 @@ export default function AdminBulkRaceResults() {
         }
       }
 
+      setPreviewedDate(day.date);
+
       addLog(
         "Preview complete. No results have been saved."
       );
@@ -121,39 +188,45 @@ export default function AdminBulkRaceResults() {
       busy ||
       blocked ||
       ready.length === 0 ||
-      !date
+      !date ||
+      previewedDate !== date
     ) {
       return;
     }
 
+    const approvedDate = previewedDate;
+
     const confirmed = window.confirm(
-      `Settle ${ready.length} eligible races?` +
+      `Settle ${ready.length} eligible races for ${approvedDate}?` +
       "\n\nConfirm that the displayed results are official and final." +
       "\n\nDo not use other race controls or have another administrator settle these races while the batch runs." +
       "\n\nExisting predictions will not be recalculated."
     );
 
-if (!confirmed) return;
+    if (!confirmed) return;
 
-const nonFinishers = ready.flatMap((race) =>
-  (race.rows ?? [])
-    .filter((runner) => runner.position === 99)
-    .map(
-      (runner) =>
-        `Race ID ${race.raceId} — Runner No. ${runner.tab}`
-    )
-);
+    const nonFinishers = ready.flatMap((race) =>
+      (race.rows ?? [])
+        .filter((runner) => runner.position === 99)
+        .map(
+          (runner) =>
+            `Race ID ${race.raceId} — Runner No. ${runner.tab}`
+        )
+    );
 
-const confirmedDnf =
-  nonFinishers.length > 0 &&
-  window.confirm(
-    "Please confirm that the following runners officially started but FAILED TO FINISH, and were not scratched or declared non-runners:\n\n" +
-      nonFinishers.join("\n")
-  );
+    const confirmedDnf =
+      nonFinishers.length > 0 &&
+      window.confirm(
+        "Please confirm that the following runners officially started but FAILED TO FINISH, and were not scratched or declared non-runners:\n\n" +
+          nonFinishers.join("\n")
+      );
 
-if (nonFinishers.length > 0 && !confirmedDnf) {
-  return;
-}
+    if (
+      nonFinishers.length > 0 &&
+      !confirmedDnf
+    ) {
+      return;
+    }
 
     const approved = [...ready].sort((a, b) =>
       String(a.start).localeCompare(
@@ -171,15 +244,17 @@ if (nonFinishers.length > 0 && !confirmedDnf) {
 
         addLog(`${label}: settling...`);
 
-const result = await executeBulkResultRace(
-  race.meetingId,
-  race.raceId,
-  date,
-  race.fingerprint || "",
-  confirmedDnf
-);
+        const result = await executeBulkResultRace(
+          race.meetingId,
+          race.raceId,
+          approvedDate,
+          race.fingerprint || "",
+          confirmedDnf
+        );
 
         if (!result.success) {
+          setPreviewedDate("");
+
           if (result.attempted) {
             setBlocked(true);
           }
@@ -234,6 +309,7 @@ const result = await executeBulkResultRace(
       );
     } catch (error) {
       setBlocked(true);
+      setPreviewedDate("");
 
       addLog(
         "Settlement outcome uncertain. " +
@@ -257,13 +333,52 @@ const result = await executeBulkResultRace(
       </h2>
 
       <p className="mt-2 text-sm text-zinc-300">
-        Import and validate today&apos;s results from
-        Punting Form. Only eligible races can be settled.
+        Import and validate results from Punting Form
+        for the selected racing date. Only eligible
+        races can be settled.
       </p>
 
-      {date && (
-        <p className="mt-2 text-sm text-zinc-400">
-          Racing date: {date}
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        <div>
+          <label
+            htmlFor="bulk-results-date"
+            className="mb-1 block text-sm font-semibold text-zinc-300"
+          >
+            Racing date
+          </label>
+
+          <input
+            id="bulk-results-date"
+            type="date"
+            value={date}
+            max={today || undefined}
+            disabled={busy || blocked || !today}
+            onFocus={() => setToday(perthDate())}
+            onChange={(event) =>
+              handleDateChange(event.target.value)
+            }
+            className="rounded-xl border border-white/20 bg-zinc-900 px-4 py-2 text-white [color-scheme:dark] disabled:opacity-40"
+          />
+        </div>
+
+        <button
+          type="button"
+          disabled={busy || blocked || !today}
+          onClick={() => {
+            const currentDate = perthDate();
+            setToday(currentDate);
+            handleDateChange(currentDate);
+          }}
+          className="rounded-xl border border-white/20 px-4 py-2 text-sm font-semibold text-zinc-300 hover:bg-white/10 disabled:opacity-40"
+        >
+          Today
+        </button>
+      </div>
+
+      {date && date !== today && (
+        <p className="mt-2 text-sm text-amber-300">
+          Historical racing date selected.
+          Existing results will not be overwritten.
         </p>
       )}
 
@@ -292,7 +407,13 @@ const result = await executeBulkResultRace(
       <div className="flex flex-wrap gap-3">
         <button
           type="button"
-          disabled={busy || blocked}
+          disabled={
+            busy ||
+            blocked ||
+            !date ||
+            !today ||
+            date > today
+          }
           onClick={handlePreview}
           className="rounded-xl bg-amber-400 px-4 py-2 font-bold text-black disabled:opacity-40"
         >
@@ -304,7 +425,9 @@ const result = await executeBulkResultRace(
           disabled={
             busy ||
             blocked ||
-            ready.length === 0
+            ready.length === 0 ||
+            !date ||
+            previewedDate !== date
           }
           onClick={handleSettle}
           className="rounded-xl bg-emerald-600 px-4 py-2 font-bold text-white disabled:opacity-40"
@@ -365,13 +488,15 @@ const result = await executeBulkResultRace(
                   )
                   .map((runner) => (
                     <div key={runner.id}>
-{runner.position === null
-  ? "SCR"
-  : runner.position === 99
-    ? "DNF"
-    : runner.position}
+                      {runner.position === null
+                        ? "SCR"
+                        : runner.position === 99
+                          ? "DNF"
+                          : runner.position}
+
                       {" — "}
                       {runner.tab}. {runner.name}
+
                       {runner.sp !== null
                         ? ` — SP $${runner.sp.toFixed(2)}`
                         : ""}
