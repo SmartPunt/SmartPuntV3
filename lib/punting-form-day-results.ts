@@ -88,8 +88,25 @@ function perthDate(value = new Date()) {
 
 function approvedDate(date: string) {
   check(
-    date === perthDate(),
-    "Bulk resulting is currently restricted to today's Perth racing date."
+    typeof date === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      !date.startsWith("0000-"),
+    "Invalid racing date."
+  );
+
+  const parsed = new Date(
+    date + "T00:00:00Z"
+  );
+
+  check(
+    Number.isFinite(parsed.getTime()) &&
+      parsed.toISOString().slice(0, 10) === date,
+    "Invalid racing date."
+  );
+
+  check(
+    date <= perthDate(),
+    "Future racing dates cannot be settled."
   );
 }
 
@@ -994,9 +1011,12 @@ reason: rows.some((runner) => runner.position === 99)
   };
 }
 
-export async function listBulkResultMeetings() {
+export async function listBulkResultMeetings(
+  date: string = perthDate()
+) {
   const db = await adminDatabase();
-  const date = perthDate();
+
+  approvedDate(date);
 
   const meetings = await read(
     db
