@@ -3,7 +3,99 @@ function check(ok: unknown, message: string): asserts ok { if (!ok) throw new Er
 const s = (v: unknown) => v == null ? '' : String(v);
 const raw = (r: Row): Row => typeof r.raw_record === 'string' ? JSON.parse(r.raw_record) : r.raw_record;
 function record(v: any) { if(v == null) return ''; const a = [v.starts,v.firsts,v.seconds,v.thirds]; check(a.every(x=>Number.isInteger(x)&&x>=0)&&a[1]+a[2]+a[3]<=a[0],'Invalid statistical record'); return `${a[0]}:${a.slice(1).join(',')}`; }
-export function translateMeeting(m: Row, races: Row[], runners: Row[]) {
+// Fetch separate form evidence only for a possible one-start discrepancy.
+export async function translateMeetingWithFormEvidence(
+  m: Row,
+  races: Row[],
+  runners: Row[],
+  readFormSnapshot: () => Promise<Row | undefined>,
+) {
+  const needsEvidence = runners.some((runner) => {
+    const v = raw(runner);
+
+    if (
+      !v ||
+      typeof v.last10 !== "string" ||
+      !Number.isInteger(v.careerStarts) ||
+      v.careerStarts < 0 ||
+      !/^[0-9xX\s]*$/.test(v.last10)
+    ) {
+      return false;
+    }
+
+    return v.last10.replace(/[^0-9]/g, "").length
+      === v.careerStarts + 1;
+  });
+
+  const snapshot = needsEvidence
+    ? await readFormSnapshot()
+    : undefined;
+
+  return translateMeeting(
+    m,
+    races,
+    runners,
+    snapshot
+  );
+}
+
+function verifyCareerStartDiscrepancy(
+  snapshot: Row | undefined,
+  meetingId: string,
+  runner: Row,
+  recentForm: string,
+) {
+  check(
+    snapshot &&
+    snapshot.endpoint === "form" &&
+    s(snapshot.meeting_id) === meetingId &&
+    /^[1-9]\d{0,17}$/.test(s(snapshot.id)) &&
+    snapshot.saved_at_utc != null &&
+    Number.isFinite(
+      new Date(snapshot.saved_at_utc).getTime()
+    ),
+    "Invalid career starts: form evidence unavailable"
+  );
+
+  const response =
+    typeof snapshot.raw_response === "string"
+      ? JSON.parse(snapshot.raw_response)
+      : snapshot.raw_response;
+
+  check(
+    response &&
+    response.statusCode === 200 &&
+    !response.error &&
+    !response.errors &&
+    Array.isArray(response.payLoad),
+    "Invalid career starts: invalid form evidence"
+  );
+
+  const matches = (response.payLoad as Row[]).filter(
+    (item) =>
+      item &&
+      s(item.raceId) === s(runner.raceId) &&
+      s(item.runnerId) === s(runner.runnerId)
+  );
+
+  check(
+    matches.length === 1 &&
+    matches[0].name === runner.name &&
+    matches[0].careerStarts === runner.careerStarts &&
+    typeof matches[0].last10 === "string" &&
+    matches[0].last10.trim() === recentForm,
+    "Invalid career starts: fields and form evidence disagree"
+  );
+
+  return s(snapshot.id);
+}
+
+export function translateMeeting(
+  m: Row,
+  races: Row[],
+  runners: Row[],
+  formSnapshot?: Row,
+) {
  const d=raw(m), t=d.track, mid=s(m.meeting_id), date=m.meeting_date instanceof Date ? m.meeting_date.toISOString().slice(0,10) : s(m.meeting_date).slice(0,10);
  check(s(d.meetingId)===mid && s(d.meetingDate).slice(0,10)===date && s(t.trackId)===s(m.track_id)&&t.name===m.track_name&&t.state===m.state&&t.country===m.country,'Meeting identity mismatch');
  const ids=new Set(races.map(r=>s(r.race_id))); check(races.length>0&&races.length<=50&&ids.size===races.length&&new Set(races.map(r=>Number(r.race_number))).size===races.length&&races.every(r=>s(r.meeting_id)===mid)&&runners.every(u=>ids.has(s(u.race_id))),'Duplicate or foreign race/runner');
@@ -39,7 +131,50 @@ export function translateMeeting(m: Row, races: Row[], runners: Row[]) {
   }
  [id,s(n),s(b),name.toLowerCase().trim().replace(/\s+/g,' ')].forEach((k,i)=>{if(seen[i].has(k)){if(i===2) warnings.push(`${name}: duplicate barrier ${b}; unresolved, import blocked`); else throw new Error(`${name}: duplicate identity or number`);} seen[i].add(k);});
  check(v.emergencyIndicator===true||v.emergencyIndicator===false,`${name}: unsupported runner status`); check(!horses.has(id)||horses.get(id)===name,'Conflicting provider horse identity'); horses.set(id,name);
- const f=(v.last10||'').trim(); check(/^[0-9xX\s]*$/.test(f),'Unsupported form'); const form=f.replace(/[^0-9]/g,''); check(Number.isInteger(v.careerStarts)&&form.length<=v.careerStarts,'Invalid career starts');
+ const f = (v.last10 || '').trim();
+
+ check(
+   /^[0-9xX\s]*$/.test(f),
+   'Unsupported form'
+ );
+
+ const form = f.replace(/[^0-9]/g, '');
+
+ check(
+   Number.isInteger(v.careerStarts) &&
+   v.careerStarts >= 0,
+   'Invalid career starts'
+ );
+
+ if (form.length > v.careerStarts) {
+   check(
+     form.length === v.careerStarts + 1,
+     'Invalid career starts: discrepancy exceeds one start'
+   );
+
+   const snapshotId = verifyCareerStartDiscrepancy(
+     formSnapshot,
+     mid,
+     v,
+     f
+   );
+
+   warnings.push(
+     `${name}: provider career starts ${v.careerStarts}, ` +
+     `form contains ${form.length} runs; confirmed by form ` +
+     `snapshot ${snapshotId}. Original data preserved.`
+   );
+
+   console.warn('Punting Form career starts discrepancy', {
+     meetingId: mid,
+     raceId: rid,
+     runnerId: id,
+     horseName: name,
+     careerStarts: v.careerStarts,
+     recordedFormRuns: form.length,
+     formSnapshotId: snapshotId,
+   });
+ }
  const [w,c,a]=['weightAllocated','jockeyClaim','weight'].map(k=>{check(v[k]!=null&&s(v[k]).trim()!=='','Missing weight');return Number(v[k]);}); check(Number.isFinite(w)&&Number.isFinite(c)&&Number.isFinite(a)&&w>0&&c>=0&&Math.abs(w-c-a)<1e-8,'Weight reconciliation failed');
  const j=v.jockey||{}, tr=v.trainer||{}; const unallocated=s(j.jockeyId)==='0'&&['','null'].includes(s(u.jockey_id))&&!(j.fullName||'').trim()&&!(j.name||'').trim()&&c===0; check((unallocated||s(j.jockeyId)===s(u.jockey_id))&&s(tr.trainerId)===s(u.trainer_id),'Jockey/trainer mismatch'); if(unallocated) warnings.push(`${name}: jockey unallocated`);
  const p:Row={horse_name:name,runner_number:n,barrier:s(b),original_barrier:s(v.originalBarrier),weight_kg:s(w),apprentice_claim_kg:s(c),is_apprentice:!!j.isApprentice,jockey_name:(j.fullName||j.name||'').trim(),trainer_name:tr.fullName||tr.name||'',form_last_6:f.replace(/\s+/g,''),recent_finishes_preview:form.slice(-6),scratching_status_preview:'UNVERIFIED',market_price:'',prize_money:s(v.prizeMoney)};
