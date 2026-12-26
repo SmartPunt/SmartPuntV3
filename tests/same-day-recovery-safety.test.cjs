@@ -558,7 +558,7 @@ function createCore(f, env = {}) {
       },
 
       "./translate": {
-        translateMeeting(
+        translateMeetingWithFormEvidence(
           meeting,
           races,
           runners
