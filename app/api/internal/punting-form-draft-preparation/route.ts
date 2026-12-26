@@ -281,6 +281,23 @@ export async function POST(request: Request) {
       );
     }
 
+    const useScoringCapture =
+      process.env.SMARTPUNT_V1_DRAFT_SCORING_CAPTURE_RACE_ID ===
+      String(calculation.raceId);
+
+    const capture = calculation.scoringCapture;
+
+    if (
+      useScoringCapture &&
+      (
+        !capture ||
+        !Number.isFinite(Date.parse(calculation.calculatedAt)) ||
+        Date.parse(calculation.calculatedAt) >= scheduledStart
+      )
+    ) {
+      throw new Error("Missing or invalid pre-race scoring capture");
+    }
+
     // Confirm Calculator condition metadata.
 
     const expectedConditionDetail =
@@ -401,41 +418,71 @@ export async function POST(request: Request) {
       );
     }
 
-    // Both prediction models are saved together.
+    // Preserve both prediction models and the scoring context
+    // in one transaction for the selected pilot race.
 
     executionAttempted = true;
 
     const { data: saved, error: saveError } =
-      await supabase.rpc(
-        "smartpunt_save_draft_predictions",
-        {
-          p_race_id: calculation.raceId,
-
-          p_expected_fingerprint:
-            calculation.scoring_fingerprint,
-
-          p_expected_prediction_state:
-            calculation.prediction_state_fingerprint,
-
-          p_scheduled_start:
-            calculation.scheduled_start_utc,
-
-          p_scoring_version:
-            calculation.scoringVersion,
-
-          p_calculator_predictions:
-            calculation.calculatorPredictions,
-
-          p_power_predictions:
-            calculation.powerRatingPredictions,
-        },
-      );
-
+      useScoringCapture && capture
+        ? await supabase.rpc(
+            "smartpunt_save_predictions_with_scoring_inputs",
+            {
+              p_capture_source: "draft_preparation",
+              p_race_id: calculation.raceId,
+              p_expected_scoring_fingerprint:
+                calculation.scoring_fingerprint,
+              p_expected_prediction_state_fingerprint:
+                calculation.prediction_state_fingerprint,
+              p_scheduled_start:
+                calculation.scheduled_start_utc,
+              p_scoring_version: calculation.scoringVersion,
+              p_calculated_at: calculation.calculatedAt,
+              p_scoring_inputs: capture.scoringInputs,
+              p_original_field: capture.originalField,
+              p_calculator_predictions:
+                calculation.calculatorPredictions,
+              p_power_predictions:
+                calculation.powerRatingPredictions,
+              p_expected_audit_ids: null,
+            },
+          )
+        : await supabase.rpc(
+            "smartpunt_save_draft_predictions",
+            {
+              p_race_id: calculation.raceId,
+              p_expected_fingerprint:
+                calculation.scoring_fingerprint,
+              p_expected_prediction_state:
+                calculation.prediction_state_fingerprint,
+              p_scheduled_start:
+                calculation.scheduled_start_utc,
+              p_scoring_version: calculation.scoringVersion,
+              p_calculator_predictions:
+                calculation.calculatorPredictions,
+              p_power_predictions:
+                calculation.powerRatingPredictions,
+            },
+          );
     if (saveError || !saved) {
       throw new Error(
         saveError?.message ??
           "Missing draft prediction save result",
       );
+    }
+
+    if (
+      useScoringCapture &&
+      (
+        saved.scoring_inputs_captured !== true ||
+        saved.capture_source !== "draft_preparation" ||
+        !Number.isSafeInteger(saved.scoring_input_capture_id) ||
+        saved.scoring_input_capture_id <= 0 ||
+        saved.captured_prediction_fingerprint !==
+          saved.prediction_state_fingerprint
+      )
+    ) {
+      throw new Error("Scoring capture save requires reconciliation");
     }
 
     if (
