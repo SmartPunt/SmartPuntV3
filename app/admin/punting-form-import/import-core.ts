@@ -2,7 +2,7 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { v2Rows } from "@/lib/v2-explorer";
-import { translateMeeting } from "./translate";
+import { translateMeetingWithFormEvidence } from "./translate";
 import { attachEvidence } from "./evidence";
 
 import {
@@ -195,10 +195,21 @@ export async function processPuntingFormMeeting(
       runners.push(...entries);
     }
 
-    const base = translateMeeting(
+    const base = await translateMeetingWithFormEvidence(
       meetings[0],
       races,
-      runners
+      runners,
+      async () => (
+        await v2Rows("api_response_snapshots", {
+          select: "id,endpoint,meeting_id,saved_at_utc,raw_response",
+          filters: {
+            endpoint: "form",
+            meeting_id: meetingId,
+          },
+          order: "saved_at_utc.desc,id.desc",
+          limit: 1,
+        })
+      )[0]
     );
 
     const recoverySchedules = sameDayRecovery
