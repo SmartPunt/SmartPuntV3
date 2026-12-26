@@ -779,7 +779,9 @@ for (const [name, options] of [
 
     assert.equal(endpoint.calls.rpc, 1);
   });
-  const CAPTURE_ENV = {
+}
+
+const CAPTURE_ENV = {
   SMARTPUNT_V1_DRAFT_SCORING_CAPTURE_RACE_ID: String(RACE_ID),
 };
 
@@ -915,5 +917,4 @@ for (const [name, options] of [
       );
     }
   );
-}
 }
