@@ -106,6 +106,23 @@ function createEndpoint(options = {}) {
     calculatorPredictions,
     powerRatingPredictions,
 
+    calculatedAt: new Date().toISOString(),
+    scoringCapture: {
+      scoringInputs: {
+        activeRace: { id: RACE_ID },
+        races: [{ id: RACE_ID }],
+        runners: [{ id: 1 }, { id: 2 }],
+        horses: [],
+        meetings: [{ id: MEETING_ID }],
+        jockeyProfiles: [],
+      },
+      originalField: [
+        { id: 1, scratched: false },
+        { id: 2, scratched: false },
+        { id: 3, scratched: true },
+      ],
+    },
+
     calculator_coverage_matches: true,
     power_coverage_matches: true,
 
@@ -140,6 +157,16 @@ function createEndpoint(options = {}) {
 
     prepared_at: new Date().toISOString(),
 
+    ...(options.env?.SMARTPUNT_V1_DRAFT_SCORING_CAPTURE_RACE_ID ===
+      String(RACE_ID)
+      ? {
+          scoring_inputs_captured: true,
+          scoring_input_capture_id: 1,
+          capture_source: "draft_preparation",
+          captured_prediction_fingerprint: SAVED,
+        }
+      : {}),
+
     ...options.saved,
   };
 
@@ -151,7 +178,10 @@ function createEndpoint(options = {}) {
 
       assert.equal(
         name,
-        "smartpunt_save_draft_predictions"
+        options.env?.SMARTPUNT_V1_DRAFT_SCORING_CAPTURE_RACE_ID ===
+          String(RACE_ID)
+          ? "smartpunt_save_predictions_with_scoring_inputs"
+          : "smartpunt_save_draft_predictions"
       );
 
       if (options.rpcThrows) {
@@ -749,4 +779,141 @@ for (const [name, options] of [
 
     assert.equal(endpoint.calls.rpc, 1);
   });
+  const CAPTURE_ENV = {
+  SMARTPUNT_V1_DRAFT_SCORING_CAPTURE_RACE_ID: String(RACE_ID),
+};
+
+test("Capture pilot preview never saves or exposes inputs", async () => {
+  const endpoint = createEndpoint({ env: CAPTURE_ENV });
+  const result = await endpoint.request(PREVIEW);
+  assert.equal(result.status, 200);
+  assertNoExecution(endpoint);
+  assert.equal(result.body.scoringCapture, undefined);
+  assert.equal(result.body.scoringInputs, undefined);
+});
+
+test("Pilot saves predictions and exact capture in one RPC", async () => {
+  const endpoint = createEndpoint({ env: CAPTURE_ENV });
+  const result = await endpoint.request(EXECUTE);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.status, "PREPARED");
+  assert.equal(endpoint.calls.rpc, 1);
+  assert.equal(
+    endpoint.calls.rpcName,
+    "smartpunt_save_predictions_with_scoring_inputs"
+  );
+
+  const p = endpoint.calls.rpcParameters;
+  const c = endpoint.calculation;
+
+  assert.equal(Object.keys(p).length, 12);
+  assert.equal(p.p_capture_source, "draft_preparation");
+  assert.equal(p.p_race_id, RACE_ID);
+  assert.equal(p.p_expected_scoring_fingerprint, SCORING);
+  assert.equal(p.p_expected_prediction_state_fingerprint, PREDICTIONS);
+  assert.equal(p.p_scheduled_start, START);
+  assert.equal(p.p_scoring_version, "v7.4");
+  assert.equal(p.p_calculated_at, c.calculatedAt);
+  assert.deepEqual(
+    p.p_scoring_inputs,
+    c.scoringCapture.scoringInputs
+  );
+  assert.deepEqual(
+    p.p_original_field,
+    c.scoringCapture.originalField
+  );
+  assert.deepEqual(
+    p.p_calculator_predictions,
+    c.calculatorPredictions
+  );
+  assert.deepEqual(
+    p.p_power_predictions,
+    c.powerRatingPredictions
+  );
+  assert.equal(p.p_expected_audit_ids, null);
+  assert.equal(result.body.scoringCapture, undefined);
+});
+
+test("Non-pilot race retains the original writer", async () => {
+  const endpoint = createEndpoint({
+    env: {
+      SMARTPUNT_V1_DRAFT_SCORING_CAPTURE_RACE_ID: "999999",
+    },
+  });
+
+  const result = await endpoint.request(EXECUTE);
+
+  assert.equal(result.status, 200);
+  assert.equal(endpoint.calls.rpc, 1);
+  assert.equal(
+    endpoint.calls.rpcName,
+    "smartpunt_save_draft_predictions"
+  );
+});
+
+for (const [name, calculation] of [
+  ["Missing capture", { scoringCapture: null }],
+  ["Invalid timestamp", { calculatedAt: "invalid" }],
+  ["Post-start timestamp", { calculatedAt: START }],
+]) {
+  test("Capture pilot rejects " + name, async () => {
+    const endpoint = createEndpoint({
+      env: CAPTURE_ENV,
+      calculation,
+    });
+
+    const result = await endpoint.request(EXECUTE);
+
+    assert.equal(result.status, 409);
+    assert.equal(result.body.execution_attempted, false);
+    assertNoExecution(endpoint);
+  });
+}
+
+for (const [name, options] of [
+  [
+    "Rejected database save",
+    { rpcError: true },
+  ],
+  [
+    "Missing capture proof",
+    { saved: { scoring_inputs_captured: false } },
+  ],
+  [
+    "Incorrect capture source",
+    { saved: { capture_source: "manual_refresh" } },
+  ],
+  [
+    "Invalid capture ID",
+    { saved: { scoring_input_capture_id: 0 } },
+  ],
+  [
+    "Incorrect captured state",
+    {
+      saved: {
+        captured_prediction_fingerprint: SCORING,
+      },
+    },
+  ],
+]) {
+  test(
+    "Capture pilot requires reconciliation: " + name,
+    async () => {
+      const endpoint = createEndpoint({
+        env: CAPTURE_ENV,
+        ...options,
+      });
+
+      const result = await endpoint.request(EXECUTE);
+
+      assert.equal(result.status, 500);
+      assert.equal(result.body.reconciliation_required, true);
+      assert.equal(endpoint.calls.rpc, 1);
+      assert.equal(
+        endpoint.calls.rpcName,
+        "smartpunt_save_predictions_with_scoring_inputs"
+      );
+    }
+  );
+}
 }
