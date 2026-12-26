@@ -4533,14 +4533,27 @@ const jockeyRows: any[] = [];
       )
     : runners;
 
-  const scoredRunners = calculateRaceScores({
+  const scoringInputs = {
     activeRace,
     races,
     runners: runnersForScoring,
     horses,
     meetings,
     jockeyProfiles,
-  });
+  };
+
+  const scoringCapture =
+    calculationOnly &&
+    writeReason === "draft_preparation" &&
+    process.env.SMARTPUNT_V1_DRAFT_SCORING_CAPTURE_RACE_ID ===
+      String(raceId)
+      ? {
+          scoringInputs: structuredClone(scoringInputs),
+          originalField: structuredClone(fieldRunners),
+        }
+      : null;
+
+  const scoredRunners = calculateRaceScores(scoringInputs);
 
 if (!scoredRunners.length) {
   throw new Error(
@@ -4727,9 +4740,9 @@ function getSmartPuntTipType(runnerId: number) {
       calculatedAt: now,
       calculatorPredictions: payload,
       powerRatingPredictions: powerRatingPayload,
+      scoringCapture,
     };
   }
-
   if (
     useTransactionalManualRefresh &&
     manualScheduledStartUtc !== null
@@ -5356,6 +5369,9 @@ export async function calculateDraftPredictions(
 
     powerRatingPredictions:
       calculation.powerRatingPredictions,
+
+    calculatedAt: calculation.calculatedAt,
+    scoringCapture: calculation.scoringCapture,
 
     calculator_coverage_matches: true,
     power_coverage_matches: true,
