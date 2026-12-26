@@ -417,3 +417,224 @@ test(
     );
   }
 );
+const { translateMeetingWithFormEvidence } = require(
+  "../app/admin/punting-form-import/translate.ts"
+);
+
+function careerFixture(starts = 7) {
+  const meetingId = "245294";
+  const raceId = "1384775";
+  const runnerId = "1124079";
+
+  const track = {
+    trackId: 123,
+    name: "Stony Creek",
+    state: "VIC",
+    country: "AUS",
+  };
+
+  const rawRunner = {
+    raceId,
+    runnerId,
+    name: "Tillya Tepe",
+    tabNo: 3,
+    barrier: 3,
+    originalBarrier: 3,
+    emergencyIndicator: false,
+    last10: "271367x67           ",
+    careerStarts: starts,
+    weightAllocated: 58,
+    jockeyClaim: 0,
+    weight: 58,
+    jockey: {
+      jockeyId: 1,
+      name: "Test jockey",
+    },
+    trainer: {
+      trainerId: 2,
+      name: "Test trainer",
+    },
+    prizeMoney: 1000,
+  };
+
+  return {
+    meeting: {
+      meeting_id: meetingId,
+      meeting_date: "2026-12-28",
+      track_id: track.trackId,
+      track_name: track.name,
+      state: track.state,
+      country: track.country,
+      raw_record: {
+        meetingId,
+        meetingDate: "2026-12-28",
+        track,
+      },
+    },
+
+    races: [{
+      race_id: raceId,
+      meeting_id: meetingId,
+      race_number: 7,
+      race_name: "Test race",
+      distance_m: 1200,
+      start_time_utc: "2026-12-28T05:00:00Z",
+      raw_record: {
+        raceId,
+        number: 7,
+        distance: 1200,
+      },
+    }],
+
+    runners: [{
+      race_id: raceId,
+      runner_id: runnerId,
+      horse_name: rawRunner.name,
+      tab_number: 3,
+      barrier: 3,
+      jockey_id: 1,
+      trainer_id: 2,
+      source_file_id: 100,
+      raw_record: rawRunner,
+    }],
+
+    snapshot: {
+      id: 5924,
+      endpoint: "form",
+      meeting_id: meetingId,
+      saved_at_utc: "2026-12-25T21:16:07Z",
+      raw_response: {
+        statusCode: 200,
+        payLoad: [{ ...rawRunner }],
+      },
+    },
+  };
+}
+
+async function runCareer(fixture, readSnapshot) {
+  return translateMeetingWithFormEvidence(
+    fixture.meeting,
+    fixture.races,
+    fixture.runners,
+    readSnapshot || (async () => fixture.snapshot)
+  );
+}
+
+test("Valid career count needs no extra evidence read", async () => {
+  const fixture = careerFixture(8);
+
+  const result = await runCareer(fixture, async () => {
+    assert.fail("Unexpected form evidence read");
+  });
+
+  assert.equal(result.counts.ordinary_entries, 1);
+});
+
+test("Confirmed single-start discrepancy preserves provider form and count", async () => {
+  const fixture = careerFixture();
+  const original = structuredClone(fixture);
+  const result = await runCareer(fixture);
+
+  assert.equal(
+    result.counts.ordinary_entries,
+    1
+  );
+
+  assert.equal(
+    result.races[0].runners_json_preview[0].form_last_6,
+    "271367x67"
+  );
+
+  assert.equal(
+    result.races[0].provenance[0].career_starts,
+    7
+  );
+
+  assert.ok(
+    result.races[0].warnings.some(
+      warning => warning.includes("snapshot 5924")
+    )
+  );
+
+  assert.deepEqual(fixture, original);
+});
+
+for (const [name, change] of [
+  [
+    "Missing evidence",
+    f => { f.snapshot = undefined; },
+  ],
+  [
+    "Wrong meeting",
+    f => { f.snapshot.meeting_id = "9999"; },
+  ],
+  [
+    "Wrong endpoint",
+    f => { f.snapshot.endpoint = "fields"; },
+  ],
+  [
+    "Invalid provider response",
+    f => {
+      f.snapshot.raw_response.statusCode = 500;
+    },
+  ],
+  [
+    "Wrong runner",
+    f => {
+      f.snapshot.raw_response.payLoad[0].runnerId = "9999";
+    },
+  ],
+  [
+    "Wrong name",
+    f => {
+      f.snapshot.raw_response.payLoad[0].name = "Other horse";
+    },
+  ],
+  [
+    "Different recent form",
+    f => {
+      f.snapshot.raw_response.payLoad[0].last10 = "271367x68";
+    },
+  ],
+  [
+    "Different career count",
+    f => {
+      f.snapshot.raw_response.payLoad[0].careerStarts = 8;
+    },
+  ],
+  [
+    "Duplicate runner evidence",
+    f => {
+      f.snapshot.raw_response.payLoad.push(
+        { ...f.snapshot.raw_response.payLoad[0] }
+      );
+    },
+  ],
+]) {
+  test("Refuses career discrepancy: " + name, async () => {
+    const fixture = careerFixture();
+
+    change(fixture);
+
+    await assert.rejects(
+      runCareer(fixture),
+      /Invalid career starts/
+    );
+  });
+}
+
+for (const starts of [-1, "7", 7.5, 6]) {
+  test(
+    "Invalid or larger career discrepancy rejected: " + starts,
+    async () => {
+      const fixture = careerFixture(starts);
+
+      await assert.rejects(
+        runCareer(fixture, async () => {
+          assert.fail("Unexpected form evidence read");
+        }),
+        /Invalid career starts/
+      );
+    }
+  );
+}
