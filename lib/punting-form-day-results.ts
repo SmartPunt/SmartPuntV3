@@ -30,7 +30,15 @@ type Preview = {
   rows?: ResultRow[];
   fieldGuard?: string;
 };
-
+type PreparedRace = Preview & {
+  start: string;
+  fingerprint: string;
+  placeTerms: string;
+  rows: ResultRow[];
+  fieldGuard: string;
+  nonstarterIds: number[];
+  resultGuard: string;
+};
 function check(
   value: unknown,
   message: string
@@ -471,9 +479,7 @@ async function predictionRows(
   const calculator = await read(
     db
       .from("calculator_predictions")
-      .select(
-        "id,runner_id,horse_id,score,rank,scoring_version,finishing_position,settled_at,won,placed"
-      )
+      .select("*")
       .eq("race_id", raceId)
       .order("runner_id")
   );
@@ -481,9 +487,7 @@ async function predictionRows(
   const power = await read(
     db
       .from("power_rating_predictions")
-      .select(
-        "id,runner_id,horse_id,power_rating,power_rank,track_condition,finishing_position,settled_at,won,placed"
-      )
+      .select("*")
       .eq("race_id", raceId)
       .order("runner_id")
   );
@@ -543,7 +547,7 @@ async function prepareRace(
   evidence: Awaited<
     ReturnType<typeof evidenceForMeeting>
   >
-): Promise<Preview> {
+): Promise<PreparedRace> {
   const raceId = id(race.id);
   const raceNumber = id(race.race_number);
 
@@ -677,25 +681,14 @@ async function prepareRace(
     "Duplicate V1 TAB numbers"
   );
 
-  const active = field.filter((r) => !r.scratched);
-
-  check(
-    active.length === latest.rows.length,
-    "V1 active field does not match V2 results"
-  );
-
   const placeTerms =
-    active.length <= 4
+    latest.rows.length <= 4
       ? "win_only"
-      : active.length <= 7
+      : latest.rows.length <= 7
         ? "top_2"
         : "top_3";
 
-check(
-  race.place_terms === placeTerms,
-  "Place terms require review"
-);
-
+  const nonstarterIds: number[] = [];
 // Identify genuine dead heats, excluding non-finishers.
 
 const positionCounts = new Map<number, number>();
@@ -874,11 +867,15 @@ if (payoutDeadHeat) {
       (p) => p.pfRunnerId === pfRunner
     );
 
-    if (r.scratched) {
-      check(
-        !result,
-        "Scratched runner appears in results"
-      );
+    check(
+      !(r.scratched && result),
+      "Scratched runner appears in results"
+    );
+
+    if (!result) {
+      if (!r.scratched) {
+        nonstarterIds.push(runnerId);
+      }
 
       return {
         id: runnerId,
@@ -905,14 +902,92 @@ if (payoutDeadHeat) {
     };
   });
 
+  check(
+    latest.rows.every((r) => used.has(r.pfRunnerId)) &&
+      rows.filter((r) => r.position !== null).length ===
+        latest.rows.length,
+    "Official starter missing from mapped V1 field"
+  );
+
+  check(
+    nonstarterIds.length > 0 ||
+      race.place_terms === placeTerms,
+    "Place terms require review"
+  );
+
+  // Protect exotic settlements involving a newly
+  // identified non-starter.
+  if (nonstarterIds.length > 0) {
+    const exotics = await read(
+      db
+        .from("maverick_exotic_tips")
+        .select("id,selections")
+        .eq("race_id", raceId)
+        .eq("status", "active")
+    );
+
+    check(
+      exotics.every((tip) =>
+        Array.isArray(tip.selections) &&
+        tip.selections.every((selection: Row) =>
+          !nonstarterIds.includes(
+            id(selection.race_runner_id)
+          )
+        )
+      ),
+      "Confirmed non-starter affects an active exotic — payout review required"
+    );
+  }
+
+  const correctedField = field.map((r) => ({
+    ...r,
+    scratched:
+      r.scratched ||
+      nonstarterIds.includes(id(r.id)),
+  }));
+
   const predictions = await predictionRows(db, raceId);
 
   validatePredictions(
     predictions.calculator,
-    field
+    correctedField
   );
 
-  validatePredictions(predictions.power, field);
+  validatePredictions(
+    predictions.power,
+    correctedField
+  );
+
+  // This fingerprint must remain unchanged after
+  // the authorised scratching correction.
+  const resultGuard = createHash("sha256")
+    .update(JSON.stringify({
+      meeting: [
+        meeting.id,
+        meeting.meeting_date,
+        meeting.meeting_name,
+        meeting.track_condition,
+        meeting.calculator_released_at,
+      ],
+      race: [
+        raceId,
+        raceNumber,
+        race.distance_m,
+        race.track_condition,
+        placeTerms,
+      ],
+      pfMeetingId: evidence.pfMeetingId,
+      pfRaceId,
+      start,
+      official: latest,
+      mappedProviderIds: [...used],
+      field: correctedField.map(
+        ({ updated_at, ...runner }) => runner
+      ),
+      rows,
+      predictions,
+    }))
+    .digest("hex");
 
   // Protect races with non-top-three place terms
   // from the existing orphan-bet settlement fallback.
@@ -994,20 +1069,29 @@ if (payoutDeadHeat) {
     raceId,
     raceNumber,
     status: "READY",
-reason: rows.some((runner) => runner.position === 99)
-  ? (
-      hasDeadHeat
-        ? "Dead heat verified — official DNF confirmation required"
-        : "Non-finisher — official DNF confirmation required"
-    )
-  : hasDeadHeat
-    ? "Dead heat verified against two observations"
-    : "Verified against two observations",
+    reason: (
+      rows.some((runner) => runner.position === 99)
+        ? (
+            hasDeadHeat
+              ? "Dead heat verified — official DNF confirmation required"
+              : "Non-finisher — official DNF confirmation required"
+          )
+        : hasDeadHeat
+          ? "Dead heat verified against two observations"
+          : "Verified against two observations"
+    ) +
+      (
+        nonstarterIds.length
+          ? ` — ${nonstarterIds.length} confirmed non-starter(s) will be scratched`
+          : ""
+      ),
     start: new Date(start).toISOString(),
     fingerprint,
     placeTerms,
     rows,
     fieldGuard,
+    nonstarterIds,
+    resultGuard,
   };
 }
 
@@ -1097,7 +1181,12 @@ export async function previewBulkResultMeeting(
         evidenceError || "Results evidence unavailable"
       );
 
-      const { fieldGuard, ...preview } =
+      const {
+        fieldGuard,
+        resultGuard,
+        nonstarterIds,
+        ...preview
+      } =
         await prepareRace(
           db,
           meeting,
@@ -1154,7 +1243,7 @@ export async function executeBulkResultRace(
       meeting
     );
 
-    const ready = await prepareRace(
+    let ready = await prepareRace(
       db,
       meeting,
       race,
@@ -1176,6 +1265,100 @@ check(
   !hasDnf || confirmedDnf === true,
   "Official non-finisher confirmation required"
 );
+
+    if (ready.nonstarterIds.length > 0) {
+      const administrator = await getCurrentProfile();
+
+      check(
+        administrator &&
+          administrator.status === "active" &&
+          ["admin", "staff_admin"].includes(
+            administrator.role
+          ),
+        "Unauthorised resulting correction"
+      );
+
+      const approvedIds = [
+        ...ready.nonstarterIds
+      ].sort((a, b) => a - b);
+
+      // From this point a database write may
+      // have occurred.
+      attempted = true;
+
+      const correction = await db.rpc(
+        "smartpunt_scratch_resulting_nonstarters",
+        {
+          p_race_id: raceId,
+          p_runner_ids: approvedIds,
+          p_scheduled_start: ready.start,
+          p_administrator_id: administrator.id,
+        }
+      );
+
+      const applied = correction.data as Row | null;
+
+      check(
+        !correction.error &&
+          applied?.status === "APPLIED" &&
+          Number(applied.race_id) === raceId &&
+          Number(applied.changed_runners) ===
+            approvedIds.length &&
+          Array.isArray(applied.changed_runner_ids) &&
+          JSON.stringify(
+            applied.changed_runner_ids
+              .map(id)
+              .sort(
+                (a: number, b: number) => a - b
+              )
+          ) === JSON.stringify(approvedIds) &&
+          Number(applied.active_runners) ===
+            ready.rows.filter(
+              (row) => row.position !== null
+            ).length &&
+          applied.place_terms === ready.placeTerms &&
+          Number(applied.audit_id) > 0 &&
+          applied.calculator_recalculations === 0,
+        correction.error?.message ||
+          "Unable to verify resulting scratching correction"
+      );
+
+      // Re-read the complete race and official
+      // results after the scratching correction.
+      const refreshed = await meetingAndRaces(
+        db,
+        meetingId,
+        date
+      );
+
+      const refreshedRace = one(
+        refreshed.races.filter(
+          (r) => id(r.id) === raceId
+        ),
+        "Corrected race unavailable"
+      );
+
+      const refreshedEvidence =
+        await evidenceForMeeting(
+          db,
+          refreshed.meeting
+        );
+
+      const corrected = await prepareRace(
+        db,
+        refreshed.meeting,
+        refreshedRace,
+        refreshedEvidence
+      );
+
+      check(
+        corrected.nonstarterIds.length === 0 &&
+          corrected.resultGuard === ready.resultGuard,
+        "Corrected field, predictions or official results changed"
+      );
+
+      ready = corrected;
+    }
 
 const form = new FormData();
 
