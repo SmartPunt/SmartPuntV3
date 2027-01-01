@@ -400,16 +400,22 @@ function readResult(
 
   const rows = race.runners
     .map((r: Row) => {
+      const position = id(r.position);
       const price = String(r.price ?? "");
 
-      check(
+      const validPrice =
         /^[0-9]+(?:\.[0-9]+)?$/.test(price) &&
-          Number.isFinite(Number(price)) &&
-          Number(price) > 1,
+        Number.isFinite(Number(price)) &&
+        Number(price) > 1;
+
+      const dnfWithoutPrice =
+        position === 99 &&
+        /^0+(?:\.0+)?$/.test(price);
+
+      check(
+        validPrice || dnfWithoutPrice,
         "Invalid or missing starting price"
       );
-
-      const position = id(r.position);
 
 check(
   position === 99 ||
@@ -427,7 +433,7 @@ check(
         tab: id(r.tabNo),
         name: name(r.runner),
         position,
-        sp: Number(price),
+        sp: dnfWithoutPrice ? null : Number(price),
         margin: r.margin ?? null,
       };
     })
@@ -439,7 +445,7 @@ check(
       tab: number;
       name: string;
       position: number;
-      sp: number;
+      sp: number | null;
       margin: unknown;
     }>;
 
@@ -1442,7 +1448,12 @@ if (hasDnf) {
               : r.settled_at !== null &&
                 Number(r.finishing_position) ===
                   row.position &&
-                Number(r.starting_price) === row.sp
+                (
+                  row.sp === null
+                    ? r.starting_price === null
+                    : r.starting_price !== null &&
+                      Number(r.starting_price) === row.sp
+                )
           ),
         "Saved runner outcome mismatch"
       );
