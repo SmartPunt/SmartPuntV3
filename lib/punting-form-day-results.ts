@@ -939,7 +939,7 @@ if (payoutDeadHeat) {
     );
   }
 
-  const correctedField = field.map((r) => ({
+  const correctedField: Row[] = field.map((r) => ({
     ...r,
     scratched:
       r.scratched ||
