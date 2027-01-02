@@ -78,16 +78,29 @@ function verifyCareerStartDiscrepancy(
       s(item.runnerId) === s(runner.runnerId)
   );
 
+  const recordedFormRuns =
+    recentForm.replace(/[^0-9]/g, "").length;
+
   check(
     matches.length === 1 &&
     matches[0].name === runner.name &&
-    matches[0].careerStarts === runner.careerStarts &&
+    Number.isInteger(matches[0].careerStarts) &&
+    (
+      matches[0].careerStarts === runner.careerStarts ||
+      (
+        matches[0].careerStarts === runner.careerStarts + 1 &&
+        matches[0].careerStarts === recordedFormRuns
+      )
+    ) &&
     typeof matches[0].last10 === "string" &&
     matches[0].last10.trim() === recentForm,
     "Invalid career starts: fields and form evidence disagree"
   );
 
-  return s(snapshot.id);
+  return {
+    snapshotId: s(snapshot.id),
+    formCareerStarts: matches[0].careerStarts,
+  };
 }
 
 export function translateMeeting(
@@ -152,7 +165,7 @@ export function translateMeeting(
      'Invalid career starts: discrepancy exceeds one start'
    );
 
-   const snapshotId = verifyCareerStartDiscrepancy(
+   const evidence = verifyCareerStartDiscrepancy(
      formSnapshot,
      mid,
      v,
@@ -160,9 +173,11 @@ export function translateMeeting(
    );
 
    warnings.push(
-     `${name}: provider career starts ${v.careerStarts}, ` +
-     `form contains ${form.length} runs; confirmed by form ` +
-     `snapshot ${snapshotId}. Original data preserved.`
+     `${name}: Fields career starts ${v.careerStarts}, ` +
+     `Form career starts ${evidence.formCareerStarts}, ` +
+     `recent form contains ${form.length} runs; ` +
+     `verified by Form snapshot ${evidence.snapshotId}. ` +
+     `Original data preserved.`
    );
 
    console.warn('Punting Form career starts discrepancy', {
@@ -171,8 +186,9 @@ export function translateMeeting(
      runnerId: id,
      horseName: name,
      careerStarts: v.careerStarts,
+     formCareerStarts: evidence.formCareerStarts,
      recordedFormRuns: form.length,
-     formSnapshotId: snapshotId,
+     formSnapshotId: evidence.snapshotId,
    });
  }
  const [w,c,a]=['weightAllocated','jockeyClaim','weight'].map(k=>{check(v[k]!=null&&s(v[k]).trim()!=='','Missing weight');return Number(v[k]);}); check(Number.isFinite(w)&&Number.isFinite(c)&&Number.isFinite(a)&&w>0&&c>=0&&Math.abs(w-c-a)<1e-8,'Weight reconciliation failed');
