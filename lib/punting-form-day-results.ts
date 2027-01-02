@@ -252,7 +252,7 @@ async function evidenceForMeeting(
 
   const providerMeeting = one(
     await v2Rows("meetings", {
-      select: "meeting_id,meeting_date",
+select: "meeting_id,meeting_date,track_name",
       filters: {
         meeting_id: String(pfMeetingId),
       },
@@ -303,7 +303,15 @@ async function evidenceForMeeting(
     "Independent observations required"
   );
 
-  return { pfMeetingId, snapshots };
+  let scratchingEvidence: Promise<Row[]> | undefined;
+
+  return {
+    pfMeetingId,
+    snapshots,
+    providerTrack: String(providerMeeting.track_name),
+    getScratchings: () =>
+      scratchingEvidence ??= readResultScratchings(providerDate),
+  };
 }
 
 function hasProviderError(value: unknown) {
@@ -326,7 +334,129 @@ function hasProviderError(value: unknown) {
 
   return true;
 }
+// Read stored scratching evidence only for races with explicit
+// zero-position entries. Historical dates use their own snapshots.
+async function readResultScratchings(date: string): Promise<Row[]> {
+  const pageSize = 100;
 
+  for (let offset = 0; ; offset += pageSize) {
+    const index = await v2Rows("api_response_snapshots", {
+      select: "id,saved_at_utc",
+      filters: { endpoint: "scratchings" },
+      order: "saved_at_utc.desc,id.desc",
+      limit: pageSize,
+      offset,
+    });
+
+    for (const item of index) {
+      const day = perthDate(
+        new Date(time(item.saved_at_utc))
+      );
+
+      if (day > date) continue;
+
+      check(
+        day === date,
+        "No scratching evidence for racing date"
+      );
+
+      const snapshot = one(
+        await v2Rows("api_response_snapshots", {
+          select:
+            "id,endpoint,meeting_id,request_started_utc,saved_at_utc,provider_status_code,raw_response",
+          filters: {
+            endpoint: "scratchings",
+            id: String(id(item.id)),
+          },
+          limit: 2,
+        }),
+        "Scratching snapshot unavailable"
+      );
+
+      const raw = snapshot.raw_response;
+      const requested = time(snapshot.request_started_utc);
+      const saved = time(snapshot.saved_at_utc);
+
+      check(
+        id(snapshot.id) === id(item.id) &&
+          snapshot.endpoint === "scratchings" &&
+          snapshot.meeting_id === null &&
+          Number(snapshot.provider_status_code) === 200 &&
+          requested <= saved &&
+          saved <= Date.now() &&
+          perthDate(new Date(requested)) === date &&
+          perthDate(new Date(saved)) === date &&
+          raw &&
+          Number(raw.statusCode) === 200 &&
+          !hasProviderError(raw.error) &&
+          !hasProviderError(raw.errors) &&
+          Array.isArray(raw.payLoad) &&
+          raw.payLoad.every(
+            (r: unknown) =>
+              r !== null &&
+              typeof r === "object" &&
+              !Array.isArray(r)
+          ),
+        "Invalid scratching evidence"
+      );
+
+      return raw.payLoad;
+    }
+
+    if (index.length < pageSize) break;
+  }
+
+  throw new Error("No scratching evidence for racing date");
+}
+
+function verifyZeroPositionScratching(
+  scratchings: Row[],
+  date: string,
+  track: string,
+  pfMeetingId: number,
+  pfRaceId: number,
+  raceNumber: number,
+  runner: {
+    pfRunnerId: number;
+    tab: number;
+    name: string;
+  }
+) {
+  const evidence = one(
+    scratchings.filter(
+      (r) =>
+        (
+          String(r.meetingId) === String(pfMeetingId) &&
+          String(r.raceNo) === String(raceNumber) &&
+          String(r.tabNo) === String(runner.tab)
+        ) ||
+        (
+          String(r.raceId) === String(pfRaceId) &&
+          String(r.runnerId) === String(runner.pfRunnerId)
+        )
+    ),
+    `Zero-position runner ${runner.tab}: missing or duplicate scratching evidence`
+  );
+
+  const exactIds =
+    String(evidence.raceId) === String(pfRaceId) &&
+    String(evidence.runnerId) === String(runner.pfRunnerId);
+
+  const zeroIds =
+    String(evidence.raceId) === "0" &&
+    String(evidence.runnerId) === "0";
+
+  check(
+    String(evidence.meetingId) === String(pfMeetingId) &&
+      evidence.track === track &&
+      String(evidence.meetingDate) ===
+        date.split("-").reverse().join("-") &&
+      String(evidence.raceNo) === String(raceNumber) &&
+      String(evidence.tabNo) === String(runner.tab) &&
+      (exactIds || zeroIds),
+    `Zero-position runner ${runner.tab}: scratching identity mismatch`
+  );
+}
 function readResult(
   snapshot: Row,
   pfMeetingId: number,
@@ -398,9 +528,41 @@ function readResult(
     "Invalid results field"
   );
 
-  const rows = race.runners
+  const parsed = race.runners
     .map((r: Row) => {
-      const position = id(r.position);
+      check(
+        r && typeof r === "object",
+        "Invalid result runner"
+      );
+
+      const position =
+        r.position === 0 || r.position === "0"
+          ? 0
+          : id(r.position);
+
+      const identity = {
+        pfRunnerId: id(r.runnerId),
+        tab: id(r.tabNo),
+        name: name(r.runner),
+      };
+
+      check(
+        identity.name,
+        "Missing result horse name"
+      );
+
+      // An explicit zero is a possible non-starter,
+      // not a result. Its identity and scratching
+      // evidence are checked later.
+      if (position === 0) {
+        return {
+          ...identity,
+          position,
+          sp: null,
+          margin: null,
+        };
+      }
+
       const price = String(r.price ?? "");
 
       const validPrice =
@@ -417,21 +579,8 @@ function readResult(
         "Invalid or missing starting price"
       );
 
-check(
-  position === 99 ||
-    position <= race.runners.length,
-  "Non-standard finishing position"
-);
-
-      check(
-        name(r.runner),
-        "Missing result horse name"
-      );
-
       return {
-        pfRunnerId: id(r.runnerId),
-        tab: id(r.tabNo),
-        name: name(r.runner),
+        ...identity,
         position,
         sp: dnfWithoutPrice ? null : Number(price),
         margin: r.margin ?? null,
@@ -449,33 +598,55 @@ check(
       margin: unknown;
     }>;
 
-check(
-  new Set(rows.map((r) => r.pfRunnerId)).size ===
-    rows.length &&
-    new Set(rows.map((r) => r.tab)).size ===
-      rows.length,
-  "Duplicate runner identity: manual review required"
-);
+  check(
+    new Set(parsed.map((r) => r.pfRunnerId)).size ===
+      parsed.length &&
+      new Set(parsed.map((r) => r.tab)).size ===
+        parsed.length,
+    "Duplicate runner identity: manual review required"
+  );
 
-const finishers = rows
-  .filter((r) => r.position !== 99)
-  .sort((a, b) => a.position - b.position);
+  const nonstarters = parsed
+    .filter((r) => r.position === 0)
+    .map(({ pfRunnerId, tab, name }) => ({
+      pfRunnerId,
+      tab,
+      name,
+    }));
 
-check(
-  finishers.length > 0 &&
-    finishers.every(
-      (runner, index) =>
-        runner.position === index + 1 ||
-        (
-          index > 0 &&
-          runner.position ===
-            finishers[index - 1].position
-        )
-    ),
-  "Invalid finishing order: manual review required"
-);
+  const rows = parsed.filter(
+    (r) => r.position !== 0
+  );
 
-  return { officialTime, rows };
+  check(
+    rows.length >= 2 &&
+      rows.every(
+        (r) =>
+          r.position === 99 ||
+          r.position <= rows.length
+      ),
+    "Invalid results field or non-standard finishing position"
+  );
+
+  const finishers = rows
+    .filter((r) => r.position !== 99)
+    .sort((a, b) => a.position - b.position);
+
+  check(
+    finishers.length > 0 &&
+      finishers.every(
+        (runner, index) =>
+          runner.position === index + 1 ||
+          (
+            index > 0 &&
+            runner.position ===
+              finishers[index - 1].position
+          )
+      ),
+    "Invalid finishing order: manual review required"
+  );
+
+  return { officialTime, rows, nonstarters };
 }
 
 async function predictionRows(
@@ -610,7 +781,7 @@ async function prepareRace(
       select:
         "race_id,meeting_id,race_number,start_time_utc",
       filters: {
-        race_id: String(pfRaceId),
+        race_number: String(raceNumber),
         meeting_id: String(evidence.pfMeetingId),
       },
       limit: 2,
@@ -651,9 +822,37 @@ async function prepareRace(
   );
 
   check(
-    JSON.stringify(latest) === JSON.stringify(previous),
+    latest.officialTime === previous.officialTime &&
+      JSON.stringify(latest.rows) ===
+        JSON.stringify(previous.rows),
     "Results observations differ"
   );
+
+  // Some observations include scratched horses as
+  // position 0, while others omit them entirely.
+  // Validate every explicit zero.
+
+  const nonstarters = [
+    ...new Map(
+      [
+        ...latest.nonstarters,
+        ...previous.nonstarters,
+      ].map(
+        (r) => [JSON.stringify(r), r] as const
+      )
+    ).values(),
+  ].sort(
+    (a, b) =>
+      a.pfRunnerId - b.pfRunnerId ||
+      a.tab - b.tab ||
+      a.name.localeCompare(b.name)
+  );
+
+  const official = {
+    officialTime: latest.officialTime,
+    rows: latest.rows,
+    nonstarters,
+  };
 
   const field = await read(
     db
@@ -915,6 +1114,45 @@ if (payoutDeadHeat) {
     "Official starter missing from mapped V1 field"
   );
 
+  if (official.nonstarters.length > 0) {
+    const scratchings =
+      await evidence.getScratchings();
+
+    for (const zero of official.nonstarters) {
+      const providerRunner = one(
+        providerField.filter(
+          (p) =>
+            String(p.tab_number) ===
+            String(zero.tab)
+        ),
+        "Zero-position runner: ambiguous provider TAB number"
+      );
+
+      check(
+        used.has(zero.pfRunnerId) &&
+          id(providerRunner.race_id) === pfRaceId &&
+          id(providerRunner.runner_id) ===
+            zero.pfRunnerId &&
+          name(providerRunner.horse_name) ===
+            zero.name &&
+          !latest.rows.some(
+            (r) => r.pfRunnerId === zero.pfRunnerId
+          ),
+        "Zero-position runner identity mismatch"
+      );
+
+      verifyZeroPositionScratching(
+        scratchings,
+        meeting.meeting_date,
+        evidence.providerTrack,
+        evidence.pfMeetingId,
+        pfRaceId,
+        raceNumber,
+        zero
+      );
+    }
+  }
+
   check(
     nonstarterIds.length > 0 ||
       race.place_terms === placeTerms,
@@ -985,7 +1223,7 @@ if (payoutDeadHeat) {
       pfMeetingId: evidence.pfMeetingId,
       pfRaceId,
       start,
-      official: latest,
+      official,
       mappedProviderIds: [...used],
       field: correctedField.map(
         ({ updated_at, ...runner }) => runner
@@ -1060,7 +1298,7 @@ if (payoutDeadHeat) {
           (s) => id(s.id)
         ),
 
-        result: latest,
+        result: official,
         field,
         rows,
         predictions,
